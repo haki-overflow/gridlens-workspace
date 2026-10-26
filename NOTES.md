@@ -4,6 +4,15 @@ Read first: this file, then AGENTS.md, then docs/design-v2.md (plan, gates, data
 design doc with diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
 
 ## Start here: MATLAB power-flow GUI (the user's next task, asked 2026-10-26)
+WHERE: the separate repo haki-overflow/PowerGUI (user, 2026-10-26: "use the powergui repo"), not
+GridLens. It was empty on 2026-10-26 (public). Add it with add_repo (owner haki-overflow, repo
+PowerGUI, access push) and clone it to /home/user/powergui. On 2026-10-26 pushes to it were
+REFUSED: the Claude GitHub App is not installed on PowerGUI. The user must install it
+(https://github.com/apps/claude/installations/select_target, pick PowerGUI) or reconnect GitHub
+(claude.ai settings > connectors); check push access before writing much, and say so plainly.
+Give PowerGUI its own README.md and NOTES.md once it can be pushed; until then this file is the
+record. Versions there: ask (default: first version on branch v1.0 from main, then +0.1 per
+change, as in GridLens).
 The user wants "a GUI for power flow in MATLAB": like GridLens in purpose, not a copy. Leave out
 what MATLAB / MATPOWER already has and what is not needed there (no circuit diagram, drawing
 tools, undo, layout, workspace shell, jobs API).
@@ -21,19 +30,18 @@ tools, undo, layout, workspace shell, jobs API).
   generator X''d, per-bus kA; MATPOWER has no short circuit), Export (writetable CSV / xlsx, text
   report). About 1,000-1,500 lines.
 - Shape: plain .m files with programmatic uifigure (App Designer .mlapp is binary, cannot be
-  written as text): matlab/gridlens_app.m (entry), +gridlens package (loadflow, n1, pvcurve,
-  faults, report), matlab/tests with matlab.unittest checking numbers against
-  tests/data/reference_pf.json (jsondecode) and tests/data/n1_case300.csv.gz (gunzip first).
+  written as text): powergui.m (entry), a +powergui package (loadflow, n1, pvcurve, faults,
+  report), tests/ with matlab.unittest checking numbers against GridLens's
+  tests/data/reference_pf.json and tests/data/n1_case300.csv.gz (copy them into PowerGUI's
+  tests/data; gunzip the csv first). The MATPOWER case files are in GridLens tests/data too.
 - No MATLAB or Octave in the container: the code is written untested; the user runs it and
   pastes errors (expect 2-3 rounds). Keep functions small, avoid features newer than R2020b
   (uifigure, uitable, uistyle, uiprogressdlg, tiledlayout are older than that).
 - Open questions (asked, not answered yet): which MATLAB release and is MATPOWER installed;
   MATLAB only or Octave too (Octave has no uifigure: classic figure / uicontrol / uitable
-  instead, plainer); a matlab/ folder in GridLens or a separate repo. Also: AGENTS.md says
-  GridLens is open-source only (Hacktoberfest) and MATLAB is not; mention it once.
-- Default if the user says "just go": matlab/ in GridLens on branch v2.11 from v2.10 (the
-  versioning rule below), MATLAB R2020b+ with MATPOWER 7+, uifigure. Bump web/package.json,
-  api/server.py and web/src/shell.ts to 2.11 as the rule says, even though web/api do not change.
+  instead, plainer). (Answered: the separate PowerGUI repo, not a GridLens folder.) GridLens's
+  open-source-only rule (Hacktoberfest) does not bind PowerGUI unless the user says so.
+- Default if the user says "just go": MATLAB R2020b+ with MATPOWER 7+, uifigure, in PowerGUI.
 
 ## Summary of the 2026-10-22..26 session (v2.7 -> v2.10)
 - v2.7 teaching size limit (Gauss-Seidel, Show working only up to 30 buses).
