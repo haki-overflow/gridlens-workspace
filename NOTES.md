@@ -1,7 +1,53 @@
-# Notes for the next session (v2.10: phase 2, jobs, fast N-1 and fast layout done)
+# Notes for the next session (v2.10 done; next: a MATLAB power-flow GUI)
 
-Read first: AGENTS.md, then docs/design-v2.md (plan, gates, data model). Full design doc with
-diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
+Read first: this file, then AGENTS.md, then docs/design-v2.md (plan, gates, data model). Full
+design doc with diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
+
+## Start here: MATLAB power-flow GUI (the user's next task, asked 2026-10-26)
+The user wants "a GUI for power flow in MATLAB": like GridLens in purpose, not a copy. Leave out
+what MATLAB / MATPOWER already has and what is not needed there (no circuit diagram, drawing
+tools, undo, layout, workspace shell, jobs API).
+- Engine: MATPOWER (free): loadcase, runpf (ppoption PF_ALG: NR, FD XB / BX, GS; ENFORCE_Q_LIMS),
+  rundcpf, runcpf (continuation power flow with Q limits, better than GridLens's P-V stepping),
+  makePTDF / makeLODF, find_islands / extract_islands, cdf2mpc. Check `exist('runpf')`; MATPOWER
+  installs with install_matpower.
+- Write: Case tab (open a MATPOWER .m, settings: method, tolerance, base MVA, Vmin / Vmax, Q
+  limits; editable bus / branch uitables), Load flow tab (bus and branch results with violations
+  highlighted (uistyle), voltage profile plot, losses, slack P), N-1 tab (GridLens's table:
+  Outage, Status OK / ISLANDED / FAILED, Violations, Min V, At bus, Loss, Overloads, Lost load,
+  Buses cut off, same ranking; uiprogressdlg with Cancel; warm start from the base case and
+  islands found up front, as n1.py does, else a plain runpf loop takes minutes on case2383wp),
+  P-V tab (runcpf wrapper, nose plot), Faults tab (3-phase fault levels from the sparse Ybus and
+  generator X''d, per-bus kA; MATPOWER has no short circuit), Export (writetable CSV / xlsx, text
+  report). About 1,000-1,500 lines.
+- Shape: plain .m files with programmatic uifigure (App Designer .mlapp is binary, cannot be
+  written as text): matlab/gridlens_app.m (entry), +gridlens package (loadflow, n1, pvcurve,
+  faults, report), matlab/tests with matlab.unittest checking numbers against
+  tests/data/reference_pf.json (jsondecode) and tests/data/n1_case300.csv.gz (gunzip first).
+- No MATLAB or Octave in the container: the code is written untested; the user runs it and
+  pastes errors (expect 2-3 rounds). Keep functions small, avoid features newer than R2020b
+  (uifigure, uitable, uistyle, uiprogressdlg, tiledlayout are older than that).
+- Open questions (asked, not answered yet): which MATLAB release and is MATPOWER installed;
+  MATLAB only or Octave too (Octave has no uifigure: classic figure / uicontrol / uitable
+  instead, plainer); a matlab/ folder in GridLens or a separate repo. Also: AGENTS.md says
+  GridLens is open-source only (Hacktoberfest) and MATLAB is not; mention it once.
+- Default if the user says "just go": matlab/ in GridLens on branch v2.11 from v2.10 (the
+  versioning rule below), MATLAB R2020b+ with MATPOWER 7+, uifigure. Bump web/package.json,
+  api/server.py and web/src/shell.ts to 2.11 as the rule says, even though web/api do not change.
+
+## Summary of the 2026-10-22..26 session (v2.7 -> v2.10)
+- v2.7 teaching size limit (Gauss-Seidel, Show working only up to 30 buses).
+- v2.8 background jobs: jobs.py, /api/jobs (study and layout kinds, progress, cancel), web Run ->
+  Stop with "Line outages (N-1): n of 2,896 · about t left", layout chip on the canvas.
+- v2.9 fast exact N-1 (n1.py): case2383wp 2,896 outages in ~20 s (was 166 s), with Q limits 36 s
+  (was 58 min); whole study 23 s; same table as studies.contingency. Phase 2 N-1 gate passed.
+- v2.10 fast layout: case2383wp diagram in ~12 s (was 2.5 min), reproducible on every machine.
+- 257 tests (+1 optional with GRIDLENS_BIG=1). Branches v2.7 ... v2.10 pushed.
+- Phase 2 still open: IEC 60909 short circuit (the other half of the phase 2 gate), continuation
+  power flow, generator outages in N-1 (see "Next" below). Paused for the MATLAB GUI.
+- The user's own machine: an old checkout on branch v1.0 with the v2.10 clone nested inside it
+  (GridLens/GridLens); run ./run_workspace.sh from the inner folder (needs Node 18+). Single-branch
+  clone: git clone --branch v2.10 --single-branch https://github.com/haki-overflow/GridLens.git
 
 ## Rules from the user
 - Versions: every change bumps the version by 0.1 and gets its own branch from the previous one:
@@ -22,6 +68,9 @@ diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
 - The user wants short TL;DRs as work progresses.
 - If context gets above ~90% (user, 2026-10-22), update this file and tell the user to /clear;
   the next session continues from here.
+- No agents or workflows unless the user asks (2026-10-22: max-effort agents used up the user's
+  usage limit twice; "its eating my tokens"). Work inline. Ultracode may still show as on: ignore
+  its fan-out default for this user.
 
 ## State
 - v1.6 is done (any-case input, imports, islands, fallback, Falstad-style plan).
@@ -94,9 +143,6 @@ diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
   near pairs only) would be faster but draws differently: ask first.
 - Version numbering: the user did not choose between v3.0 and v2.10 after v2.9; v2.10 was used
   (the major number follows the v2 design). Rename the branch if the user prefers v3.0.
-- Session notes (2026-10-22): max-effort agents burned the user's usage limit (twice); the user
-  asked to stop using agents ("its eating my tokens"). Do not start workflows or agents unless the
-  user asks again; work inline.
 
 ## Next: Phase 2, studies and jobs (docs/design-v2.md; one version bump per change, v2.7 on)
 Gate: all 2,896 branch outages of case2383wp in under 2 min (passed in v2.9); IEC TR 60909-4 examples match.
