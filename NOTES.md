@@ -26,10 +26,11 @@ red glow at >= 100 % loading (theme.css tokens only); toolbar Live + Pause toggl
 sliders for load Pd / generator Pg (one undo step per drag). Gate: tests/test_live.py (equals
 /api/study's res/flows on demos, 422 on bad data, case2383wp < 200 ms); slider -> redraw < 100 ms
 on case118; >= 55 fps case118, >= 30 fps case2383wp (headless Chromium); walkthrough.py extended;
-golden snapshots unchanged. Model: NOT DECIDED YET - ask the user before starting. Options
-offered 2026-11-09: (a) split, recommended: Fable 5.2 for the live-solve state logic and the
-flow-dot overlay (plan commits 2-6), Opus 5.5 for toggles, sliders, glow, walkthrough, notes;
-(b) Fable for all of live mode (the user first said "use fable for ui"); (c) Opus for all.
+golden snapshots unchanged. Model: SPLIT (user, 2026-11-09). Part 1 = Fable 5.2: plan commits
+1-6 (version bump, /api/loadflow + its test, live solve, stale-answer drop, flow-dot overlay).
+Part 2 = Opus 5.5: commits 7-12 (overload glow, reduced-motion arrows, Live/Pause toggles,
+sliders, walkthrough, notes). Fable stops after commit 6, pushes, updates this file and tells the
+user: "Part 1 done: switch to Opus 5.5, /clear, say 'continue from NOTES.md'."
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
