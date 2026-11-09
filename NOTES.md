@@ -1,4 +1,4 @@
-# Notes for the next session (v3.0 part 1 done; next: v3.0 part 2 on Opus 5.5)
+# Notes for the next session (v3.0 done; next: roadmap item 1, trip + cascade)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -15,7 +15,7 @@ it respond live. The user is new to power systems: keep each feature simple and 
   retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
 - Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
 
-## Start here: v3.0 = live mode (approved plan; part 1 coded, part 2 open)
+## v3.0 = live mode (approved plan; done)
 Full plan: /root/.claude/plans/continue-from-notes-md-matlab-bubbly-chipmunk.md (may be gone in a
 new container; summary): branch v3.0 from v2.11, version 3.0. New `POST /api/loadflow` (`_prep`
 + `gridcore.loadflow` + flows + loading %, no N-1/P-V) in api/server.py; app.ts `live` +
@@ -32,41 +32,21 @@ Part 2 = Opus 5.5: commits 7-12 (overload glow, reduced-motion arrows, Live/Paus
 sliders, walkthrough, notes). Fable stops after commit 6, pushes, updates this file and tells the
 user: "Part 1 done: switch to Opus 5.5, /clear, say 'continue from NOTES.md'."
 
-### v3.0 part 1 DONE (Fable, 2026-11-09), branch v3.0 pushed. NEXT: part 2 on Opus 5.5
-Part 2 = plan commits 7-12: overload glow, reduced-motion arrows, Live / Pause toggles, sliders,
-walkthrough, notes + AGENTS.md (AGENTS.md has NO v3.0 section yet: write it from this block).
-What part 1 built (271 tests pass, walkthrough.py clean, npm run build clean):
-- `POST /api/loadflow` (api/server.py): res, flows, ok, iterations, base, loss_mw, loading (% of
-  Rate per branch in flows order, null without a Rate) = /api/study's numbers. Bad data 422;
-  with `?soft=true` 200 {problems, notes} (the web uses it: a browser logs every 4xx, and
-  walkthrough.py fails on console errors). Returns a ready JSONResponse (skips FastAPI's encoder).
-  Speed: prep_case zero-impedance check vectorised, schema.to_json column-wise (`_column`):
-  case2383wp ~105 ms per request (was 339). tests/test_live.py (14 tests, gate < 200 ms).
-- app.ts "live" section: `State.live` (default true, no UI yet); the answer is NOT in State:
-  `liveAnswer()` / `onLive(fn)` (like onJob), so an answer repaints only the diagram and is not
-  saved to localStorage. `wantLive()` runs after every setState and asks only when the case
-  object changed and its caseSig differs; one request in flight (`call`, no busy bar), edits
-  meanwhile collapse into one follow-up; `liveGen` drops answers on their way when the case is
-  replaced (any `results: null` patch: new case, import, Reset) or live goes off.
-- canvas.ts: draw() uses the live answer when its res / flows row counts match the case and it
-  converged (limits from c.settings.vmin / vmax, base from the answer), else the fresh Run
-  results; an outage view still wins. An older answer stays on screen until the next one lands
-  (so a drag on a big case updates at the solve rate instead of blanking). `.live-warn` chip when
-  the live load flow does not converge. `flowDots(wrap)` = the `<canvas class="flow-dots">`
-  overlay: draw() passes `dotPaths(...)` (on-screen branches as pixel polylines in flow
-  direction, speed = DOT_SLOW + DOT_SPEED * share, share = |P| base / Rate or |P| / max |P|);
-  the loop only advances per-branch phase and paints; stops when nothing to show, tab hidden,
-  document hidden (wrap.offsetParent null) or prefers-reduced-motion (one still frame; part 2
-  swaps that for arrows). Dot colour --c1. Dots show whenever live is on; the Flows button is
-  still only the MW labels.
-- tools/live_check.py: dots drawn and moving, fps gate. Measured: case118 60 fps, case2383wp 59
-  fps fitted (gates 55 / 30), headless Chromium.
-Left for part 2 to decide / do: `loading` is delivered but not drawn yet (glow at >= 100 %);
-the title bar, workflow panel and "Press Run (F5)" strip still say NOT SOLVED while live mode
-shows voltages (say "Live" there, or leave Run wording for the full study); Pause should stop
-the loop in flowDots (add a flag to `moving()`); the slider gate (< 100 ms per step on case118)
-is not measured yet; the Properties panel repaints on every setState, so a slider must not be
-rebuilt mid-drag.
+### v3.0 DONE (part 1 Fable, part 2 Opus, 2026-11-09), branch v3.0 pushed
+Part 2 added: overload glow (red stroke + glow + red dots at >= 100 % of Rate), reduced-motion
+arrows, Live / Pause toggles, title / status / workflow / hint say LIVE while live mode shows the
+answer, Properties sliders (Pd; Pg on PV buses; one undo step per drag), walkthrough part 4,
+AGENTS.md v3.0 section. Fixed on the way: the last dot frame stayed on screen when the dots went
+away while the loop ran. Measured: slider step on case118 <= 84 ms (gate 100), 60 fps on case30
+and case118 (gate 55). Part 1 details are in AGENTS.md "v3.0".
+- User, 2026-11-09 (mid part 2): "ditch anything over 118 bus or anything over ieee standard
+  around that number". Done for live mode: live_check.py and the walkthrough use case30 / case118
+  only (the case2383wp fps gate is gone). ASKED, NOT ANSWERED YET: whether to also delete the
+  bigger cases (case300, case1354pegase, case2383wp) and the tests built on them
+  (test_reference.py rows, test_n1.py tables, test_live.py's case2383wp speed gate, the
+  GRIDLENS_BIG test). Do not delete them without the user's yes.
+- Next: roadmap item 1, trip + cascade (UI work; the user wants Fable for live UI work, see
+  "Models" below: check with the user which model before starting).
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
