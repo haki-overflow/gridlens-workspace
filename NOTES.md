@@ -26,7 +26,10 @@ red glow at >= 100 % loading (theme.css tokens only); toolbar Live + Pause toggl
 sliders for load Pd / generator Pg (one undo step per drag). Gate: tests/test_live.py (equals
 /api/study's res/flows on demos, 422 on bad data, case2383wp < 200 ms); slider -> redraw < 100 ms
 on case118; >= 55 fps case118, >= 30 fps case2383wp (headless Chromium); walkthrough.py extended;
-golden snapshots unchanged. Opus/Sonnet work, not Fable.
+golden snapshots unchanged. Model: NOT DECIDED YET - ask the user before starting. Options
+offered 2026-11-09: (a) split, recommended: Fable 5.2 for the live-solve state logic and the
+flow-dot overlay (plan commits 2-6), Opus 5.5 for toggles, sliders, glow, walkthrough, notes;
+(b) Fable for all of live mode (the user first said "use fable for ui"); (c) Opus for all.
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
@@ -40,8 +43,10 @@ golden snapshots unchanged. Opus/Sonnet work, not Fable.
 Alongside, early: CI on GitHub Actions with a test badge, and a validation report (GridLens vs
 MATPOWER / pandapower error tables). File formats: Excel input template first (user: "for now
 excel"); PSS/E RAW / CIM later only if asked.
-- Models: Fable 5.2 ONLY for the hardest numerics (marked above; it uses usage fast). Everything
-  else goes to Opus 5.5 / Sonnet 5.5.
+- Models: Fable 5.2 for the hardest numerics (marked above). For UI work (live mode, cascade
+  animation, timeline) the user wants Fable too; how much is open (see v3.0 above). Opus 5.5 /
+  Sonnet 5.5 for the rest (CI, validation report, Excel template, docs, installer packaging).
+  Fable uses usage fast: quick tests per commit, full suite only before a push.
 - HANDOFF RULE (user, 2026-11-09): a session on Opus/Sonnet must NOT start a package marked
   "-> Fable 5.2". When the next package is one, finish and push the current version, update this
   file, then STOP and tell the user plainly: "Next is <package>: switch the model to Fable 5.2,
