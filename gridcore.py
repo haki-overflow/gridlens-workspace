@@ -21,9 +21,12 @@ from working import TEACH_MAX
 from studies import outage as _outage
 
 
-def prep_case(bus_df, lines_df, cfg):
+def prep_case(bus_df, lines_df, cfg, open_ok=False):
     """Validate and clean the bus / line tables for the solver. Returns
-    (bus, lines, problems, notes); problems non-empty = do not solve."""
+    (bus, lines, problems, notes); problems non-empty = do not solve.
+    With open_ok, buses cut off from every Slack only by open breakers
+    (branches out of service) are a note, not a problem: the cascade study
+    and the diagram show them as dark."""
     b = bus_df.copy()
     l = lines_df.copy()
     # an empty table (a drawing with no lines yet) has no columns at all
@@ -141,11 +144,21 @@ def prep_case(bus_df, lines_df, cfg):
 
     if slacks and len(islands) > 1:
         dead = [isl for isl in islands if not any(b["Type"].iloc[i] == "Slack" for i in isl)]
+        dark = []
+        if open_ok and dead:
+            # with every breaker closed, which Slack-less groups remain?
+            unwired = {i for isl in _islands(n, l.assign(InService=1.0)) for i in isl
+                       if not any(b["Type"].iloc[j] == "Slack" for j in isl)}
+            dark = [isl for isl in dead if not unwired & set(isl)]
+            dead = [isl for isl in dead if unwired & set(isl)]
+            if dark:
+                notes.append("Open breakers cut off buses "
+                             + "; ".join(_list(isl) for isl in dark) + ": they have no supply.")
         for isl in dead:
             probs.append(f"Network is disconnected: buses {_list(isl)} have no path to a "
                          "Slack bus. Connect them, or make one of them the Slack bus "
                          "of its own island.")
-        if not dead:
+        if not dead and not dark:
             notes.append(f"The network has {len(islands)} islands ("
                          + "; ".join(f"buses {_list(isl)}" for isl in islands)
                          + "); each is solved with its own Slack bus.")
