@@ -335,9 +335,12 @@ export function subscribe(fn: Listener): () => void {
 /** Change the state. A new case is pushed onto the undo history unless
  *  history is false (undo / redo themselves, or the very first case).
  *  Clearing the results (a new case, an import, Reset) also drops a running
- *  study: its answer would belong to the case that was replaced. */
+ *  study and the live answer: they would belong to the case that was replaced. */
 export function setState(patch: Partial<State>, history = true): void {
-  if ("results" in patch && patch.results === null) void stop(true);
+  if ("results" in patch && patch.results === null) {
+    void stop(true);
+    dropLive();
+  }
   if (history && "case" in patch && patch.case !== state.case && state.case) {
     undoStack.push(state.case);
     if (undoStack.length > HISTORY) undoStack.shift();
@@ -396,7 +399,9 @@ export function caseSig(c: CaseData | null): string | null {
 // kept out of the state and has its own listeners, like the jobs: only the
 // diagram repaints when one arrives, and it is not written to localStorage.
 // One request is in flight at a time; edits made meanwhile collapse into a
-// single follow-up with the newest case.
+// single follow-up with the newest case. An answer is dropped when the case
+// it was asked for has been replaced meanwhile (a new case, an import, Reset)
+// or live mode was switched off: liveGen counts those moments.
 export interface Live {
   sig: string | null;   // caseSig of the case it was solved for
   res: Rec[]; flows: Rec[]; ok: boolean; iterations: number; base: number; loss_mw: number;
@@ -409,6 +414,7 @@ let liveCase: CaseData | null = null;   // the case object last looked at
 let liveSig: string | null = null;      // its signature: asked for, or already answered
 let liveBusy = false, liveAgain = false;
 let liveDown = false;                   // the server did not answer: said once
+let liveGen = 0;                        // goes up when answers on their way stop mattering
 
 export const liveAnswer = () => liveAns;
 
@@ -425,10 +431,16 @@ function setLive(a: Live | null): void {
 
 /** Called after every state change: ask for a new answer when the case
  *  itself changed (moving a bar does not change it). */
+/** Forget the answer shown and any on its way; the next look solves again. */
+function dropLive(): void {
+  liveGen += 1;
+  liveCase = liveSig = null;
+  setLive(null);
+}
+
 function wantLive(): void {
   if (!state.live || !state.case) {
-    liveCase = liveSig = null;
-    setLive(null);
+    if (liveSig !== null || liveAns) dropLive();
     return;
   }
   if (state.case === liveCase) return;
@@ -448,13 +460,15 @@ async function liveSolve(): Promise<void> {
   try {
     do {
       liveAgain = false;
-      const c = state.case, sig = liveSig;
+      const c = state.case, sig = liveSig, gen = liveGen;
       if (!c || !state.live) break;
       try {
         const out = await call<Omit<Live, "sig">>("POST", "/api/loadflow", c);
+        if (gen !== liveGen) continue;   // stale: it belongs to a case that is gone
         liveDown = false;
         setLive({ ...out, sig });
       } catch (e) {
+        if (gen !== liveGen) continue;
         setLive(null);   // bad data (422): the diagram's warning chip says what is wrong
         if (!(e instanceof ApiError && e.status === 422) && !liveDown) {
           liveDown = true;
