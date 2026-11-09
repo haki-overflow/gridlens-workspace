@@ -1,4 +1,4 @@
-# Notes for the next session (v3.0 done; next: roadmap item 1, trip + cascade)
+# Notes for the next session (v3.1 done; next: roadmap item 2, 24 h timeline)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -48,8 +48,29 @@ and case118 (gate 55). Part 1 details are in AGENTS.md "v3.0".
 - Next: roadmap item 1, trip + cascade (UI work; the user wants Fable for live UI work, see
   "Models" below: check with the user which model before starting).
 
+## v3.1 = trip + cascade (roadmap item 1; done by Fable 5.2, 2026-11-09), branch v3.1 pushed
+Click a breaker (small squares on every branch, or the Breaker button in Properties): the line
+opens, and in live mode the overload relays act one after the other on the diagram: the branch
+furthest above 100 % of its rating trips, the rest is solved again, until nothing is overloaded.
+Dark buses (no path to a Slack, or voltage collapse) are grey; the chip above the hint says what
+happened (Replay, Close all breakers); the outcome goes to Messages. Details: AGENTS.md "v3.1".
+- Decisions made without asking (tell the user if they come up): relays act only while some
+  breaker is open (with all closed, overloads only glow, as in v3.0); one trip per step, worst
+  first; relay trips are shown, not written into the case (Close all breakers / Undo restore);
+  no relay times, no generator MW limits, no load shedding (said in cascade.py's docstring).
+- Example to show: tests/data/case30.m, breaker of line 10-22: 5 trips, 4 buses dark, 41.9 MW.
+  case118 / case14 / case57 have no ratings in the MATPOWER files, so nothing cascades there
+  until the user gives lines a Rate.
+- 283 tests pass (+1 optional); walkthrough parts 1-5 and live_check (60 fps) pass.
+- STILL NOT ANSWERED: delete the cases above 118 buses and their tests? (see v3.0 above). The
+  user's "here" after /clear did not answer it. Do not delete without a yes.
+- Next: roadmap item 2, the 24 h load + solar timeline scrubber (UI work: ask which model).
+- Ideas left out of v3.1 on purpose (offer, do not build unasked): relay time delays /
+  inverse-time curves, generator trips and MW limits, under-frequency load shedding, a cascade
+  table view (step, branch, loading, lost MW) with CSV export.
+
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
-1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
+1. (done in v3.1) Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
 2. 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
 3. Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
 4. Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY] -> Fable 5.2
