@@ -23,6 +23,16 @@ of the plan first and stop there unless asked; everything else in the plan is "l
   only the tests for the files touched (`pytest tests/test_x.py -q`); run the full suite (81 s)
   once per work package and before every push.
 
+## Open from 2026-11-09 (not done yet)
+- Workbook update the user asked for: rename to GridLens-Worked-Calculations.xlsx; author Krishna
+  Kotikalapudi, roll number 24bel0022; drop every "v2.10" mention; use cases up to IEEE 118 only
+  (no 300-bus or bigger); add a Hadi Saadat worked example (6.7 / 6.9 data) next to the 5-bus
+  and IEEE 14 demos, with manual calculations and proper sub/superscripts. The generator scripts
+  (wb/make_workbook.py, wb/content.py, wb/fix_links.py, wb/refs.json) lived in the old session's
+  scratchpad and may be gone: if so, rebuild from the PDF report's content (same author details).
+- Benchmark scripts for the plan's section 2 were scratchpad-only too (bench.py, bench_lf.py);
+  the numbers are in docs/ENGINEERING-PLAN.md section 2.
+
 ## Parked: MATLAB power-flow GUI (asked 2026-10-26, not started)
 WHERE: the separate repo haki-overflow/PowerGUI (user, 2026-10-26: "use the powergui repo"), not
 GridLens. It was empty on 2026-10-26 (public). Add it with add_repo (owner haki-overflow, repo
