@@ -26,14 +26,30 @@ def cplx(z):
     return {"re": _float(z.real), "im": _float(z.imag), "polar": pfmt(z)}
 
 
+def _column(s):
+    """One DataFrame column or 1-D array as JSON-ready values; number columns go as a
+    whole (a 2,000-bus result is 20,000 numbers)."""
+    a = s if isinstance(s, np.ndarray) else s.to_numpy()
+    if a.dtype.kind in "iub":
+        return a.tolist()
+    if a.dtype.kind == "f":
+        return a.tolist() if np.isfinite(a).all() else [_float(v) for v in a.tolist()]
+    return [to_json(v) for v in s.tolist()]
+
+
 def to_json(x):
     """Recursively turn study results into JSON-ready Python objects."""
     if isinstance(x, pd.DataFrame):
-        return [{str(k): to_json(v) for k, v in row.items()}
-                for row in x.to_dict(orient="records")]
+        if not len(x.columns):
+            return [{} for _ in range(len(x))]
+        cols = [str(c) for c in x.columns]
+        return [dict(zip(cols, row))
+                for row in zip(*(_column(x.iloc[:, i]) for i in range(x.shape[1])))]
     if isinstance(x, pd.Series):
         return {str(k): to_json(v) for k, v in x.items()}
     if isinstance(x, np.ndarray):
+        if x.ndim == 1 and x.dtype.kind in "iubf":
+            return _column(x)
         return [to_json(v) for v in x.tolist()] if x.ndim else to_json(x.item())
     if isinstance(x, dict):
         return {str(k): to_json(v) for k, v in x.items()}
