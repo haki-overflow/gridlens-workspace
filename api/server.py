@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import cascade as cascade_study
 import gridcore
 import figures
 import formats
@@ -172,10 +173,11 @@ def _cfg(case):
     return case.settings.model_dump()
 
 
-def _prep(case):
-    """Validated per-unit tables; 422 on problems."""
+def _prep(case, open_ok=False):
+    """Validated per-unit tables; 422 on problems. open_ok: buses cut off
+    by open breakers are accepted (see prep_case)."""
     b, l, probs, notes = _guard(lambda: gridcore.prep_case(
-        frame(case.bus), frame(case.lines), _cfg(case)), "Validation")
+        frame(case.bus), frame(case.lines), _cfg(case), open_ok), "Validation")
     if probs:
         raise Problems(probs, notes)
     return b, l, notes
@@ -230,9 +232,11 @@ def import_case(body: ImportIn):
 
 
 @app.post("/api/validate")
-def validate(case: Case):
+def validate(case: Case, open_ok: bool = False):
+    """open_ok: buses cut off only by open breakers are a note, not a
+    problem (the diagram draws them dark)."""
     b, l, probs, notes = _guard(lambda: gridcore.prep_case(
-        frame(case.bus), frame(case.lines), _cfg(case)), "Validation")
+        frame(case.bus), frame(case.lines), _cfg(case), open_ok), "Validation")
     return {"problems": probs, "notes": notes}
 
 
@@ -280,6 +284,34 @@ def loadflow(case: Case, soft: bool = False):
         "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())})
 
 
+@app.post("/api/cascade")
+def cascade(case: Case, soft: bool = False):
+    """Trip + cascade (cascade.py): the states the network goes through once
+    the overload relays act, worst overload first, until nothing is above
+    its rating. steps[0] is the case as given (its open breakers out; buses
+    they cut off are dark, not an error); every later step has the branch
+    that tripped (trip: row, 0-based; trip_pct: its loading). Per step: res,
+    flows and loading as /api/loadflow, dead (bus numbers without supply),
+    collapsed (parts lost to voltage collapse), lost_mw, loss_mw. open lists
+    the rows out of service in the case itself. ?soft=true as /api/loadflow."""
+    try:
+        b, l, notes = _prep(case, open_ok=True)
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    base = case.settings.base
+    steps = _guard(lambda: cascade_study.cascade(b, l, base, case.settings.qlim), "The cascade")
+    return JSONResponse({
+        "base": base, "notes": notes,
+        "open": [int(k) for k in np.flatnonzero(l["InService"].to_numpy(float) == 0)],
+        "steps": [{"trip": s["trip"], "trip_pct": s["trip_pct"], "res": to_json(s["res"]),
+                   "flows": to_json(s["flows"]), "loading": to_json(s["loading"]),
+                   "dead": [int(i) + 1 for i in s["dead"]],
+                   "collapsed": [[i + 1 for i in part] for part in s["collapsed"]],
+                   "lost_mw": s["lost_mw"], "loss_mw": s["loss_mw"]} for s in steps]})
+
+
 # -------------------------------------------------------------------- jobs
 class JobIn(BaseModel):
     kind: Literal["study", "layout"] = Field(
@@ -304,7 +336,7 @@ def job_start(body: JobIn):
     """Start a study in the background (the data is checked first: bad data
     is a 422 here, not a failed job). Poll GET /api/jobs/{id} for progress
     and, once status is "done", the result."""
-    b, l, notes = _prep(body.case)
+    b, l, notes = _prep(body.case, open_ok=body.kind == "layout")
     work = JOBS[body.kind]
     return jobs.start(body.kind, lambda progress: work(body.case, b, l, notes, progress))
 
@@ -338,7 +370,7 @@ def _layout(b, l, progress=None):
 
 @app.post("/api/layout")
 def layout(case: Case):
-    b, l, _ = _prep(case)
+    b, l, _ = _prep(case, open_ok=True)   # a drawing: buses behind open breakers included
     return _layout(b, l)
 
 
