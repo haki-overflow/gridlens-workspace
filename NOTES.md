@@ -1,19 +1,47 @@
-# Notes for the next session (v2.11: engineering plan written; next: v3.0, the core track)
+# Notes for the next session (v2.11; next: v3.0 live mode, plan approved 2026-11-09)
 
-Read first: this file, then docs/ENGINEERING-PLAN.md (the plan, also a Claude Doc:
-https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD), then AGENTS.md.
+Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
+https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
+on 2026-11-09 (below). Its benchmarks (section 2), installer spec and rules still hold.
 
-## Start here: v3.0, the core track (asked 2026-11-09)
-GOAL (user's words): a project good enough for internships / placements. The user is new to power
-system analysis: "as long as it solves something very basic yet useful". So build the CORE track
-of the plan first and stop there unless asked; everything else in the plan is "later".
-- Core track = install it on Windows, open a real case file (MATPOWER, then PSS/E RAW), run a load
-  flow and N-1 that reports only NEW or WORSE violations, export an Excel/PDF report. Done when a
-  stranger can do that on case2383wp without a terminal.
-- Versions: the work starts at v3.0 (branch v3.0 from v2.11), then +0.1 per change as before.
-- Models: Fable 5.2 ONLY for the hardest coding packages (it uses usage fast): in the core track
-  that is WP 2.3 (PSS/E RAW reader) and WP 3.2 (N-1 new-or-worse + LODF screening). Everything
-  else (packaging, installer, CLI, reports, docs, UI) goes to Opus 5.5 / Sonnet 5.5.
+## Direction (user, 2026-11-09): a live grid simulator, Falstad / circuit.js style
+GOAL: move from a college project (solved examples) to a genuine tool for internships /
+placements, aimed at electrical core companies (Siemens, ABB, Hitachi Energy, L&T, Power Grid,
+Tata Power) and lab electrical groups (CERN, DESY). Users enter or draw their own grid and watch
+it respond live. The user is new to power systems: keep each feature simple and complete.
+- ONE THING AT A TIME, each finished completely (code, tests, gate, notes, push) before the next.
+- No solved / textbook examples in the product. Demo cases stay only for testing; removed later.
+- UI = TypeScript web workspace (web/src); engine stays Python (numpy/scipy); Streamlit app to be
+  retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
+- Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
+
+## Start here: v3.0 = live mode (approved plan, nothing coded yet)
+Full plan: /root/.claude/plans/continue-from-notes-md-matlab-bubbly-chipmunk.md (may be gone in a
+new container; summary): branch v3.0 from v2.11, version 3.0. New `POST /api/loadflow` (`_prep`
++ `gridcore.loadflow` + flows + loading %, no N-1/P-V) in api/server.py; app.ts `live` +
+`liveResult`, re-solve on every case change (one request in flight, latest wins, seq drops stale
+answers); canvas.ts `<canvas>` overlay with flow dots (speed ~ |P| vs rating, direction = sign of
+P_ij, only on-screen branches, paused when hidden, static arrows under prefers-reduced-motion),
+red glow at >= 100 % loading (theme.css tokens only); toolbar Live + Pause toggles; Properties
+sliders for load Pd / generator Pg (one undo step per drag). Gate: tests/test_live.py (equals
+/api/study's res/flows on demos, 422 on bad data, case2383wp < 200 ms); slider -> redraw < 100 ms
+on case118; >= 55 fps case118, >= 30 fps case2383wp (headless Chromium); walkthrough.py extended;
+golden snapshots unchanged. Opus/Sonnet work, not Fable.
+
+## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
+1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
+2. 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
+3. Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
+4. Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY] -> Fable 5.2
+5. Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
+6. Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY] -> Fable 5.2
+7. Power converters / HVDC links. [CERN/DESY, HVDC firms] -> Fable 5.2 for the AC/DC solve
+8. Cables + UPS / backup supply (reliability). [CERN/DESY]
+Alongside, early: CI on GitHub Actions with a test badge, and a validation report (GridLens vs
+MATPOWER / pandapower error tables). File formats: Excel input template first (user: "for now
+excel"); PSS/E RAW / CIM later only if asked.
+- Models: Fable 5.2 ONLY for the hardest numerics (marked above; it uses usage fast). Everything
+  else goes to Opus 5.5 / Sonnet 5.5.
 - Commits (recruiters read the history): commit after every small step that works, many small
   commits per version. Messages read like the user wrote them: short, lower-case imperative,
   plain words, no AI tone, no emoji, no bullet essays, e.g. "add raw v33 bus section reader",
