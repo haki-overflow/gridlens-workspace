@@ -32,6 +32,30 @@ Part 2 = Opus 5.5: commits 7-12 (overload glow, reduced-motion arrows, Live/Paus
 sliders, walkthrough, notes). Fable stops after commit 6, pushes, updates this file and tells the
 user: "Part 1 done: switch to Opus 5.5, /clear, say 'continue from NOTES.md'."
 
+### v3.0 part 1 progress (Fable, paused 2026-11-09 for the 5 h usage limit)
+Branch v3.0 pushed. DONE: version 3.0; `POST /api/loadflow` (res, flows, ok, iterations, base,
+loss_mw, loading = % of Rate per branch in flows order, null without a Rate; returns a ready
+JSONResponse); prep_case zero-impedance check vectorised and schema.to_json column-wise (case2383wp
+answers in ~105 ms, was 339); tests/test_live.py (13 tests, incl. the 200 ms gate). Full suite NOT
+run yet on v3.0 (only test_api, test_anycase, test_golden_api, test_core, test_jobs, test_live).
+STILL TO DO in part 1 (web, nothing written yet): plan commits 4-6. Design settled on:
+- app.ts: `live: boolean` in State (default true); the live answer kept OUT of State with its own
+  listeners (`onLive`, like `onJob`) so an answer never repaints the panels (a slider drag in part
+  2 would lose its grip) and is not written to localStorage. Request with `call` (no busy bar);
+  trigger from setState only when the case object changed and caseSig differs; one in flight,
+  edits meanwhile collapse into one follow-up; a generation counter drops an answer when the case
+  was replaced (`results: null` patches) or live went off; a 422 clears the live answer.
+- canvas.ts: use the live answer for bus colours / labels when res and flows row counts match the
+  case (limits from c.settings.vmin / vmax, base from the answer), else fresh `results`; an
+  outage view still wins. Dots: `<canvas>` over the svg (pointer-events none, below .canvas-top),
+  draw() hands it screen polylines of on-screen branches; per-branch phase += speed * dt
+  (speed ~ |P| * base / Rate, or |P| / max |P| without a Rate), route flipped when its first point
+  is nearer the To bar, dot cap when zoomed out, loop stops when the tab or document is hidden,
+  one still frame under prefers-reduced-motion. Dots show whenever live is on (the Flows button
+  stays MW labels). Dot colour: pick an existing token (--c1 is the flow-label colour).
+- Then measure fps (>= 55 case118, >= 30 case2383wp, headless Chromium, rAF counter), npm run
+  build, full pytest, push, and hand over to Opus for part 2.
+
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
 2. 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
