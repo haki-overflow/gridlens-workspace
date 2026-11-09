@@ -128,7 +128,7 @@ function hitOf(el: EventTarget | Element | null): Hit | null {
 // times a second: draw() hands over the branches on screen as pixel
 // polylines and the loop here only moves the dots. It stops while there is
 // nothing to show, the tab or the diagram is hidden, or the user asked the
-// system for reduced motion (then the dots stand still).
+// system for reduced motion: then still arrows point the way the power goes.
 
 /** One branch on screen: pixel points in the direction of the flow. */
 interface DotPath { k: number; pts: number[]; len: number; speed: number; over: boolean }
@@ -137,6 +137,7 @@ const DOT_GAP = 18;     // px between the dots of a branch
 const DOT_SPEED = 60;   // px/s at 100 % of the rating (or at the largest flow of the case)
 const DOT_SLOW = 6;     // px/s added for any flow, so its direction can be read
 const DOT_MAX = 6000;   // dots on screen at most: the gap grows beyond it
+const ARROW_GAP = 3;    // reduced motion: one arrow per this many dot gaps
 
 function flowDots(wrap: HTMLElement) {
   const el = document.createElement("canvas");
@@ -165,18 +166,27 @@ function flowDots(wrap: HTMLElement) {
     }
   };
 
-  /** Add one branch's dots to the current path. */
+  /** Add one branch's dots (or, for reduced motion, still arrows) to the current path. */
   const trace = (p: DotPath) => {
+    const arrows = still.matches;
     // an even gap near DOT_GAP, so a dot enters as another leaves
-    const g = p.len / Math.max(1, Math.round(p.len / gap));
-    let d = phase[p.k]! % g, done = 0;
+    const g = p.len / Math.max(1, Math.round(p.len / (arrows ? gap * ARROW_GAP : gap)));
+    let d = arrows ? g / 2 : phase[p.k]! % g, done = 0;
     for (let j = 2; j < p.pts.length; j += 2) {
       const ax = p.pts[j - 2]!, ay = p.pts[j - 1]!, bx = p.pts[j]!, by = p.pts[j + 1]!;
       const seg = Math.hypot(bx - ax, by - ay);
       for (; d < done + seg; d += g) {
         const f = (d - done) / seg, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
-        ctx.moveTo(x + radius, y);
-        ctx.arc(x, y, radius, 0, 2 * Math.PI);
+        if (arrows) {   // a head 2.4 radii long, pointing along the segment
+          const ux = (bx - ax) / seg, uy = (by - ay) / seg, r = radius * 1.6;
+          ctx.moveTo(x + ux * r * 1.5, y + uy * r * 1.5);
+          ctx.lineTo(x - ux * r - uy * r, y - uy * r + ux * r);
+          ctx.lineTo(x - ux * r + uy * r, y - uy * r - ux * r);
+          ctx.closePath();
+        } else {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, 2 * Math.PI);
+        }
       }
       done += seg;
     }
