@@ -15,6 +15,13 @@ it respond live. The user is new to power systems: keep each feature simple and 
   retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
 - Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
 
+## DECIDED (user, 2026-11-09, after v3.2 started), to do later, not yet done
+- DELETE case300, case1354pegase, case2383wp and the tests built on them (test_reference.py rows,
+  test_n1.py tables, test_live.py case2383wp gate, GRIDLENS_BIG test). Answered: yes. Do it as its
+  own small step when the user says go (not mid-feature).
+- v3.1 and v3.2 are Fable 5.2 work. v3.1 is done (Fable). The rest of v3.2 (plan below) stays for
+  Fable: an Opus/Sonnet session must not continue it; tell the user to switch to Fable.
+
 ## v3.0 = live mode (approved plan; done)
 Full plan: /root/.claude/plans/continue-from-notes-md-matlab-bubbly-chipmunk.md (may be gone in a
 new container; summary): branch v3.0 from v2.11, version 3.0. New `POST /api/loadflow` (`_prep`
