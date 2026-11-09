@@ -1,9 +1,29 @@
-# Notes for the next session (v2.10 done; next: a MATLAB power-flow GUI)
+# Notes for the next session (v2.11: engineering plan written; next: v3.0, the core track)
 
-Read first: this file, then AGENTS.md, then docs/design-v2.md (plan, gates, data model). Full
-design doc with diagrams: https://claude.ai/artifact/Q58NCpRtLWeRMAd5N5vttV
+Read first: this file, then docs/ENGINEERING-PLAN.md (the plan, also a Claude Doc:
+https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD), then AGENTS.md.
 
-## Start here: MATLAB power-flow GUI (the user's next task, asked 2026-10-26)
+## Start here: v3.0, the core track (asked 2026-11-09)
+GOAL (user's words): a project good enough for internships / placements. The user is new to power
+system analysis: "as long as it solves something very basic yet useful". So build the CORE track
+of the plan first and stop there unless asked; everything else in the plan is "later".
+- Core track = install it on Windows, open a real case file (MATPOWER, then PSS/E RAW), run a load
+  flow and N-1 that reports only NEW or WORSE violations, export an Excel/PDF report. Done when a
+  stranger can do that on case2383wp without a terminal.
+- Versions: the work starts at v3.0 (branch v3.0 from v2.11), then +0.1 per change as before.
+- Models: Fable 5.2 ONLY for the hardest coding packages (it uses usage fast): in the core track
+  that is WP 2.3 (PSS/E RAW reader) and WP 3.2 (N-1 new-or-worse + LODF screening). Everything
+  else (packaging, installer, CLI, reports, docs, UI) goes to Opus 5.5 / Sonnet 5.5.
+- Commits (recruiters read the history): commit after every small step that works, many small
+  commits per version. Messages read like the user wrote them: short, lower-case imperative,
+  plain words, no AI tone, no emoji, no bullet essays, e.g. "add raw v33 bus section reader",
+  "fix tap ratio sign on raw import", "n1: skip base-case violations". Keep the attribution
+  trailer the session asks for.
+- Commits cost almost nothing in usage. What costs is testing per commit: before each commit run
+  only the tests for the files touched (`pytest tests/test_x.py -q`); run the full suite (81 s)
+  once per work package and before every push.
+
+## Parked: MATLAB power-flow GUI (asked 2026-10-26, not started)
 WHERE: the separate repo haki-overflow/PowerGUI (user, 2026-10-26: "use the powergui repo"), not
 GridLens. It was empty on 2026-10-26 (public). Add it with add_repo (owner haki-overflow, repo
 PowerGUI, access push) and clone it to /home/user/powergui. On 2026-10-26 pushes to it were
