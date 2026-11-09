@@ -261,6 +261,9 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .branch { fill: none; stroke: var(--text); stroke-width: 1.5px; transition: stroke 120ms; }
 .branch.hit { stroke: transparent; stroke-width: 12px; cursor: pointer; }
 .branch.sel { stroke: var(--accent); stroke-width: 2.5px; }
+/* live mode: a branch at or above 100 % of its Rate */
+.branch.over { stroke: var(--red); stroke-width: 2.5px; filter: drop-shadow(0 0 3px var(--red)); }
+.branch.over.sel { stroke: var(--accent); }
 .bus-hit { fill: transparent; cursor: pointer; }
 .bus-label { font-family: var(--mono); font-size: 12px; fill: var(--text);
   pointer-events: none; }

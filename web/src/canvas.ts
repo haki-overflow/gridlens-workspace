@@ -3,7 +3,7 @@
 import * as d3 from "d3";
 import {
   ApiError, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, delBus, delLine, editBus, getState, jobRun,
-  jobText, liveAnswer, onLive, post, report, setState, subscribe, type CaseData, type Rec, type Selection, type State,
+  jobText, liveAnswer, onLive, post, report, setState, subscribe, type CaseData, type Live, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
 import { h, isTyping } from "./ui";
@@ -131,7 +131,7 @@ function hitOf(el: EventTarget | Element | null): Hit | null {
 // system for reduced motion (then the dots stand still).
 
 /** One branch on screen: pixel points in the direction of the flow. */
-interface DotPath { k: number; pts: number[]; len: number; speed: number }
+interface DotPath { k: number; pts: number[]; len: number; speed: number; over: boolean }
 
 const DOT_GAP = 18;     // px between the dots of a branch
 const DOT_SPEED = 60;   // px/s at 100 % of the rating (or at the largest flow of the case)
@@ -146,7 +146,7 @@ function flowDots(wrap: HTMLElement) {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   let paths: DotPath[] = [];
   let phase = new Float64Array(0);   // px each branch's dots have travelled
-  let gap = DOT_GAP, radius = 2.5, colour = "", raf = 0, last = 0;
+  let gap = DOT_GAP, radius = 2.5, colour = "", hot = "", raf = 0, last = 0;
 
   const paint = () => {
     const dpr = window.devicePixelRatio || 1, w = wrap.clientWidth, hgt = wrap.clientHeight;
@@ -157,24 +157,29 @@ function flowDots(wrap: HTMLElement) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, hgt);
     if (!paths.length) return;
-    ctx.fillStyle = colour;
-    ctx.beginPath();
-    for (const p of paths) {
-      // an even gap near DOT_GAP, so a dot enters as another leaves
-      const g = p.len / Math.max(1, Math.round(p.len / gap));
-      let d = phase[p.k]! % g, done = 0;
-      for (let j = 2; j < p.pts.length; j += 2) {
-        const ax = p.pts[j - 2]!, ay = p.pts[j - 1]!, bx = p.pts[j]!, by = p.pts[j + 1]!;
-        const seg = Math.hypot(bx - ax, by - ay);
-        for (; d < done + seg; d += g) {
-          const f = (d - done) / seg, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
-          ctx.moveTo(x + radius, y);
-          ctx.arc(x, y, radius, 0, 2 * Math.PI);
-        }
-        done += seg;
-      }
+    for (const over of [false, true]) {   // overloaded branches in red, on top
+      ctx.fillStyle = over ? hot : colour;
+      ctx.beginPath();
+      for (const p of paths) if (p.over === over) trace(p);
+      ctx.fill();
     }
-    ctx.fill();
+  };
+
+  /** Add one branch's dots to the current path. */
+  const trace = (p: DotPath) => {
+    // an even gap near DOT_GAP, so a dot enters as another leaves
+    const g = p.len / Math.max(1, Math.round(p.len / gap));
+    let d = phase[p.k]! % g, done = 0;
+    for (let j = 2; j < p.pts.length; j += 2) {
+      const ax = p.pts[j - 2]!, ay = p.pts[j - 1]!, bx = p.pts[j]!, by = p.pts[j + 1]!;
+      const seg = Math.hypot(bx - ax, by - ay);
+      for (; d < done + seg; d += g) {
+        const f = (d - done) / seg, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      }
+      done += seg;
+    }
   };
 
   const moving = () => paths.length > 0 && !document.hidden && wrap.offsetParent !== null && !still.matches;
@@ -204,7 +209,9 @@ function flowDots(wrap: HTMLElement) {
       const count = next.reduce((a, p) => a + Math.max(1, Math.round(p.len / DOT_GAP)), 0);
       gap = DOT_GAP * Math.max(1, count / DOT_MAX);
       radius = small ? 1.5 : 2.5;
-      colour = getComputedStyle(wrap).getPropertyValue("--c1").trim();
+      const css = getComputedStyle(wrap);
+      colour = css.getPropertyValue("--c1").trim();
+      hot = css.getPropertyValue("--red").trim();
       if (!raf) paint();   // a still frame, or the cleared canvas
       start();
     },
@@ -462,7 +469,9 @@ registerDoc("canvas", (el) => {
       const l = c.lines[k]!;
       const isSel = sel?.kind === "branch" && sel.index === k;
       const tripped = !!fresh && s.outage === k;
-      gBranch.append("path").attr("class", `branch${isSel ? " sel" : ""}${tripped ? " tripped" : ""}`)
+      const pct = live ? live.loading[k] : null;   // live mode: % of the branch's Rate
+      const over = pct !== null && pct !== undefined && pct >= 100;
+      gBranch.append("path").attr("class", `branch${isSel ? " sel" : ""}${tripped ? " tripped" : ""}${over ? " over" : ""}`)
         .attr("d", line(pts));
       const [mid, dir] = longest(pts);
       if (l.Kind === "trafo") {
@@ -477,8 +486,9 @@ registerDoc("canvas", (el) => {
         gText.append("text").attr("class", "trip-x").attr("x", X(mid[0])).attr("y", Y(mid[1]) + 6)
           .attr("text-anchor", "middle").text("✕");
       }
+      const load = pct !== null && pct !== undefined ? ` - ${pct.toFixed(0)} % of its rating` : "";
       gBranch.append("path").attr("class", "branch hit").attr("data-hit", `branch:${k}`).attr("d", line(pts))
-        .append("title").text(`${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}`);
+        .append("title").text(`${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}${load}`);
     });
 
     // zoomed out on a big network, only bus numbers are written; names,
@@ -544,7 +554,7 @@ registerDoc("canvas", (el) => {
       });
     }
 
-    dots.set(live ? dotPaths(c, G, live.flows, live.base, X, Y, vw, vh) : [], c.lines.length, !values);
+    dots.set(live ? dotPaths(c, G, live, X, Y, vw, vh) : [], c.lines.length, !values);
 
     if (rubber) {
       gOver.append("line").attr("class", "rubber").attr("x1", rubber.x0).attr("y1", rubber.y0)
@@ -555,8 +565,9 @@ registerDoc("canvas", (el) => {
   /** The branches on screen that carry power, as pixel polylines in the
    *  direction of the flow (P_ij > 0: From -> To). Speed follows |P| as a
    *  share of the branch's Rate, or of the largest flow where it has none. */
-  function dotPaths(c: CaseData, G: Geo, flows: Rec[], base: number, X: (x: number) => number,
+  function dotPaths(c: CaseData, G: Geo, ans: Live, X: (x: number) => number,
     Y: (y: number) => number, vw: number, vh: number): DotPath[] {
+    const { flows, base } = ans;
     const out: DotPath[] = [];
     const pmax = flows.reduce((m, f) => Math.max(m, Math.abs(Number(f.P_ij)) || 0), 0);
     // how far a route's end is from a bus bar, in diagram units
@@ -584,7 +595,7 @@ registerDoc("canvas", (el) => {
       }
       const rate = num(c.lines[k]!.Rate);
       const share = rate > 0 ? Math.abs(P) * base / rate : Math.abs(P) / pmax;
-      out.push({ k, pts, len, speed: DOT_SLOW + DOT_SPEED * Math.min(share, 1.5) });
+      out.push({ k, pts, len, speed: DOT_SLOW + DOT_SPEED * Math.min(share, 1.5), over: (ans.loading[k] ?? 0) >= 100 });
     });
     return out;
   }
