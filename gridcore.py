@@ -132,8 +132,8 @@ def prep_case(bus_df, lines_df, cfg):
         probs.append("Lines reference buses that do not exist (buses run "
                      "from 1 to N in row order): " + "; ".join(
             f"row {r}: {c} = {v}" for r, v, c in sorted(out_of_range)))
-    zero_z = [f"{int(l['From'][i])}-{int(l['To'][i])}" for i in range(len(l))
-              if l["InService"][i] and l["R"][i] == 0 and l["X"][i] == 0]
+    zero_z = [f"{int(l['From'][i])}-{int(l['To'][i])}" for i in np.flatnonzero(
+        (l["InService"].to_numpy() != 0) & (l["R"].to_numpy() == 0) & (l["X"].to_numpy() == 0))]
     if zero_z:   # X < 0 (series capacitor) and X = 0 with R > 0 are fine
         probs.append("Series impedance must not be zero: R = X = 0 on lines " +
                      ", ".join(zero_z) + ". Give X a small value (such as 0.0001) or "
