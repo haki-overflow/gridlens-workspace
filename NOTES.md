@@ -42,6 +42,11 @@ MATPOWER / pandapower error tables). File formats: Excel input template first (u
 excel"); PSS/E RAW / CIM later only if asked.
 - Models: Fable 5.2 ONLY for the hardest numerics (marked above; it uses usage fast). Everything
   else goes to Opus 5.5 / Sonnet 5.5.
+- HANDOFF RULE (user, 2026-11-09): a session on Opus/Sonnet must NOT start a package marked
+  "-> Fable 5.2". When the next package is one, finish and push the current version, update this
+  file, then STOP and tell the user plainly: "Next is <package>: switch the model to Fable 5.2,
+  /clear, and say 'continue from NOTES.md'." Likewise, a Fable session that finishes its package
+  tells the user to switch back to Opus/Sonnet for the next one.
 - Commits (recruiters read the history): commit after every small step that works, many small
   commits per version. Messages read like the user wrote them: short, lower-case imperative,
   plain words, no AI tone, no emoji, no bullet essays, e.g. "add raw v33 bus section reader",
