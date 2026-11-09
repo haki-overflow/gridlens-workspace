@@ -282,6 +282,7 @@ export interface State {
   conversion: { zones: Rec[]; table: Rec[] } | null; // textbook per-unit check, for the worked answer
   outage: number | null; // index of the line shown tripped on the diagram
   live: boolean; // live mode: the load flow is solved again after every edit
+  paused: boolean; // live mode: the flow dots stand still
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -298,7 +299,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  live: true, openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, paused: false, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });

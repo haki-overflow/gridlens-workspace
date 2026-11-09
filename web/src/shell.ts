@@ -1,6 +1,6 @@
 // Workspace shell: layout, splitters, tabs, toolbar, title/status.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { VIEWS, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, loadPreset, navigate, onJob, presets, redo, report, reset, run, stop, subscribe, undo, type NewCase, type State } from "./app";
+import { VIEWS, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, loadPreset, navigate, onJob, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
 import { openWizard } from "./documents";
 import { mountOutput, paintProps } from "./panels";
 import { ICON, editingText, h } from "./ui";
@@ -306,6 +306,10 @@ export function mountToolbar(bar: HTMLElement): void {
   const stale = h("span", "badge stale", "STALE");
   stale.title = "The case changed since the last run";
   const resetB = btn(ICON.reset, "Reset", "Clear the results (an example is reloaded)");
+  const liveB = btn(ICON.live, "Live", "Live mode: solve the load flow again after every edit", "live");
+  const pauseB = btn(ICON.pause, "Pause", "Stop the flow dots (the live answer stays)", "pause");
+  liveB.addEventListener("click", () => setState({ live: !getState().live }));
+  pauseB.addEventListener("click", () => setState({ paused: !getState().paused }));
 
   const file = casePicker();
   let examples: string[] = [];
@@ -326,7 +330,7 @@ export function mountToolbar(bar: HTMLElement): void {
   undoB.addEventListener("click", undo);
   redoB.addEventListener("click", redo);
 
-  bar.append(group(runB, jobL, stale, resetB), group(undoB, redoB), group(fileMenu, file, caseName));
+  bar.append(group(runB, jobL, stale, resetB), group(liveB, pauseB), group(undoB, redoB), group(fileMenu, file, caseName));
 
   runB.addEventListener("click", () => void (currentJob() ? stop() : run()));
   onJob((j) => {
@@ -360,6 +364,11 @@ export function mountToolbar(bar: HTMLElement): void {
     runB.disabled = !s.case;
     undoB.disabled = !canUndo();
     redoB.disabled = !canRedo();
+    liveB.classList.toggle("on", s.live);
+    liveB.setAttribute("aria-pressed", String(s.live));
+    pauseB.classList.toggle("on", s.live && s.paused);
+    pauseB.setAttribute("aria-pressed", String(s.live && s.paused));
+    pauseB.disabled = !s.live;
     caseName.textContent = s.case ? s.case.name : "";
   };
   subscribe(paint);

@@ -147,7 +147,7 @@ function flowDots(wrap: HTMLElement) {
   const still = matchMedia("(prefers-reduced-motion: reduce)");
   let paths: DotPath[] = [];
   let phase = new Float64Array(0);   // px each branch's dots have travelled
-  let gap = DOT_GAP, radius = 2.5, colour = "", hot = "", raf = 0, last = 0;
+  let gap = DOT_GAP, radius = 2.5, colour = "", hot = "", raf = 0, last = 0, paused = false;
 
   const paint = () => {
     const dpr = window.devicePixelRatio || 1, w = wrap.clientWidth, hgt = wrap.clientHeight;
@@ -192,7 +192,7 @@ function flowDots(wrap: HTMLElement) {
     }
   };
 
-  const moving = () => paths.length > 0 && !document.hidden && wrap.offsetParent !== null && !still.matches;
+  const moving = () => paths.length > 0 && !paused && !document.hidden && wrap.offsetParent !== null && !still.matches;
   const tick = (now: number) => {
     raf = 0;
     if (!moving()) return;
@@ -212,9 +212,11 @@ function flowDots(wrap: HTMLElement) {
 
   return {
     el,
-    /** The branches to animate (of a case with n branches); small dots when zoomed far out. */
-    set(next: DotPath[], n: number, small: boolean): void {
+    /** The branches to animate (of a case with n branches); small dots when
+     *  zoomed far out; paused: they stand still where they are. */
+    set(next: DotPath[], n: number, small: boolean, pause: boolean): void {
       paths = next;
+      paused = pause;
       if (phase.length !== n) phase = new Float64Array(n);
       const count = next.reduce((a, p) => a + Math.max(1, Math.round(p.len / DOT_GAP)), 0);
       gap = DOT_GAP * Math.max(1, count / DOT_MAX);
@@ -442,7 +444,7 @@ registerDoc("canvas", (el) => {
     const c = s.case;
     if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
-      dots.set([], 0, false);
+      dots.set([], 0, false, false);
       return;
     }
     const G = geo(c);
@@ -564,7 +566,7 @@ registerDoc("canvas", (el) => {
       });
     }
 
-    dots.set(live ? dotPaths(c, G, live, X, Y, vw, vh) : [], c.lines.length, !values);
+    dots.set(live ? dotPaths(c, G, live, X, Y, vw, vh) : [], c.lines.length, !values, s.paused);
 
     if (rubber) {
       gOver.append("line").attr("class", "rubber").attr("x1", rubber.x0).attr("y1", rubber.y0)

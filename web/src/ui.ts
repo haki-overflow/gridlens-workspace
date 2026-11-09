@@ -256,6 +256,8 @@ export const ICON = {
   doc: svg('<path d="M4 2h6l3 3v9H4z"/>'),
   calc: svg('<rect x="3" y="2" width="10" height="12"/><path d="M5.5 5h5M5.5 8h1M9.5 8h1M5.5 11h1M9.5 11h1"/>'),
   chev: svg('<path d="M6 4l4 4-4 4"/>'),
+  live: svg('<path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>'),
+  pause: svg('<path d="M5.5 3.5v9M10.5 3.5v9" stroke-width="2"/>'),
   undo: svg('<path d="M3 6h7a3.5 3.5 0 0 1 0 7H6"/><path d="M6 3L3 6l3 3"/>'),
   redo: svg('<path d="M13 6H6a3.5 3.5 0 0 0 0 7h4"/><path d="M10 3l3 3-3 3"/>'),
 };
