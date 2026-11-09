@@ -224,7 +224,7 @@ function flowDots(wrap: HTMLElement) {
       const css = getComputedStyle(wrap);
       colour = css.getPropertyValue("--c1").trim();
       hot = css.getPropertyValue("--red").trim();
-      if (!raf) paint();   // a still frame, or the cleared canvas
+      if (!raf || !moving()) paint();   // a still frame, or the cleared canvas
       start();
     },
   };
