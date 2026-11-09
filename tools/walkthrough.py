@@ -9,6 +9,10 @@
 3. Textbook: File > New case in actual units (MW, kV, ohm), fill the tables by
    pasting Saadat Example 6.7 (3 buses at 230 kV), Run, check the book's
    answer (V2 = 0.98 - j0.06, V3 = 1.0 - j0.05), then the fault levels.
+4. Live mode: case30 opens solved with no Run (Solution LIVE, flow dots, the
+   one overloaded branch glows); Pause and Live toggles; on case118 a load
+   slider reaches the diagram within 100 ms per step and a whole drag is one
+   undo step.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -23,7 +27,8 @@ from playwright.sync_api import sync_playwright
 URL = os.environ.get("URL", "http://localhost:8000")
 CHROME = os.environ.get("CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
 VIEWS = ["Network", "Solve", "Safety check", "Short circuit", "Show working", "Tools"]
-SOLVED = ".ws-title .read b.ok"  # the SOLUTION readout when it says SOLVED
+SOLVED = '.ws-title .read b.ok:text-is("SOLVED")'  # the SOLUTION readout after Run
+LIVE = '.ws-title .read b.ok:text-is("LIVE")'      # ... while live mode shows the answer
 STATE = "JSON.parse(localStorage.getItem('gridlens.project'))"
 
 
@@ -112,7 +117,9 @@ def draw(b, bad):
     pg.keyboard.press("d")
     pg.mouse.click(*centre(pg, '[data-hit="bus:2"]'))
     need(state(pg, "case.bus[2].Pd") == 0.5, "Load tool: Pd 0.5 on bus 3", bad)
-    need("Press Run (F5) to solve" in pg.locator(".nexthint").inner_text(), "hint: Press Run (F5) to solve", bad)
+    pg.wait_for_selector(LIVE)
+    need("Press Run (F5) for the full study" in pg.locator(".nexthint").inner_text(),
+         "live mode solved the drawn case; hint: Press Run (F5) for the full study", bad)
     pg.keyboard.press("F5")
     pg.wait_for_selector(SOLVED)
     loss = state(pg, "results.loss")
@@ -188,6 +195,60 @@ def textbook(b, bad):
     ctx.close()
 
 
+INK = """() => { const c = document.querySelector('.flow-dots');
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  for (let i = 3; i < d.length; i += 4) if (d[i]) return true; return false; }"""
+SNAP = "() => document.querySelector('.flow-dots').toDataURL()"
+# one slider step: from the input event to the frame after its /api/loadflow answer
+STEP = """v => new Promise(ok => {
+  const r = document.querySelector('[data-testid=slide-Pd]'), t0 = performance.now();
+  const po = new PerformanceObserver(l => { for (const e of l.getEntries())
+    if (e.name.includes('/api/loadflow') && e.startTime >= t0) {
+      po.disconnect(); requestAnimationFrame(() => ok(performance.now() - t0)); } });
+  po.observe({ type: 'resource' });
+  r.value = String(v); r.dispatchEvent(new Event('input', { bubbles: true }));
+  setTimeout(() => { po.disconnect(); ok(-1); }, 3000); })"""
+
+
+def live(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.wait_for_function(INK)
+    need(pg.locator(".branch.over").count() == 1, "Live: case30 solved with no Run, 1 overloaded branch glows", bad)
+    pg.click("[data-testid=pause]")
+    pg.wait_for_timeout(200)
+    a = pg.evaluate(SNAP)
+    pg.wait_for_timeout(300)
+    need(a == pg.evaluate(SNAP), "Pause: the dots stand still", bad)
+    pg.click("[data-testid=pause]")
+    pg.click("[data-testid=live]")
+    pg.wait_for_selector(".ws-title .read b.bad")
+    pg.wait_for_function(f"!({INK})()")
+    print("ok Live off: no dots, Solution NOT SOLVED")
+    pg.click("[data-testid=live]")
+    pg.wait_for_selector(LIVE)
+
+    pg.set_input_files("input[type=file]", "tests/data/case118.m")
+    pg.wait_for_function("document.querySelectorAll('.bus-label').length === 118", timeout=60000)
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.select_option(".pedit select", "bus:59")   # bus 60, the biggest load
+    pg.focus("[data-testid=slide-Pd]")
+    hi = float(pg.get_attribute("[data-testid=slide-Pd]", "max"))
+    ms = [pg.evaluate(STEP, hi * k / 10) for k in range(1, 10)]
+    pg.evaluate("document.querySelector('[data-testid=slide-Pd]').dispatchEvent(new Event('change', {bubbles: true}))")
+    need(0 < max(ms) < 100 and min(ms) > 0, f"Slider on case118: {max(ms):.0f} ms per step at most (gate 100)", bad)
+    need(state(pg, "case.bus[59].Pd") > 1, "Slider: Pd moved", bad)
+    pg.click("[data-testid=undo]")
+    need(state(pg, "case.bus[59].Pd") == 0.78, "Undo: the whole drag is one step", bad)
+    need(not scrolls(pg), "Live: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -195,6 +256,7 @@ def main() -> int:
         tour(b, bad)
         draw(b, bad)
         textbook(b, bad)
+        live(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0

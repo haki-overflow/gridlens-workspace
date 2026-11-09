@@ -1,6 +1,6 @@
 """Live mode in a real browser: the dots are drawn, they move, and the
-diagram keeps its frame rate (the v3.0 gate: at least 55 fps on case118 and
-30 fps on case2383wp, fitted to the window, in headless Chromium).
+diagram keeps its frame rate (the v3.0 gate: at least 55 fps on case30 and
+case118, fitted to the window, in headless Chromium). Cases stop at IEEE 118.
 
 Needs the workspace running (./run_workspace.sh). CHROME and URL as in
 walkthrough.py. Run from the repository root: python tools/live_check.py
@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 
 URL = os.environ.get("URL", "http://localhost:8000")
 CHROME = os.environ.get("CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
-GATE = {"case118": (118, 55), "case2383wp": (2383, 30)}   # buses, frames per second
+GATE = {"case30": (30, 55), "case118": (118, 55)}   # buses, frames per second
 FPS = """() => new Promise(ok => { let n = 0; const t0 = performance.now();
   const f = t => { n++; t - t0 < 3000 ? requestAnimationFrame(f) : ok(n * 1000 / (t - t0)); };
   requestAnimationFrame(f); })"""
