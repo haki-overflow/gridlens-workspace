@@ -337,7 +337,11 @@ export function paintProps(el: HTMLElement, s: State): void {
     return;
   }
   const sel = s.selection;
-  const key = sel ? `${sel.kind}:${sel.index}:${c.bus.length}:${c.lines.length}:${c.settings.qlim}` : `project:${c.settings.qlim}`;
+  // a line's breaker state is part of the key: its button keeps the focus, and the panel must still follow
+  const brk = sel?.kind === "branch" && c.lines[sel.index] ? `:${isOpen(c.lines[sel.index]!)}:`
+    + `${!!(s.live && liveAnswer()?.cascade?.steps.some((x) => x.trip === sel.index))}` : "";
+  const key = sel ? `${sel.kind}:${sel.index}:${c.bus.length}:${c.lines.length}:${c.settings.qlim}${brk}` : `project:${c.settings.qlim}`;
+  const onBrk = (document.activeElement as HTMLElement | null)?.dataset?.testid === "breaker";
   // a slider held down counts as focused (not every browser focuses one on click)
   const focused = el.contains(document.activeElement) && document.activeElement !== el
     || !!el.querySelector(".pslide:active");
@@ -355,6 +359,7 @@ export function paintProps(el: HTMLElement, s: State): void {
     box.append(h("div", "empty", "Results are stale: press Run (F5)."));
   }
   el.replaceChildren(box);
+  if (onBrk) el.querySelector<HTMLElement>("[data-testid=breaker]")?.focus();   // keyboard users stay on the button
 }
 
 export { getState };

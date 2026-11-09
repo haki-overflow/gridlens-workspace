@@ -610,9 +610,10 @@ registerDoc("canvas", (el) => {
         const px = pts.flatMap((p) => [X(p[0]), Y(p[1])]);
         const len = px.reduce((a, _, j) => (j >= 2 && j % 2 === 0
           ? a + Math.hypot(px[j]! - px[j - 2]!, px[j + 1]! - px[j - 1]!) : a), 0);
-        const d = Math.max(0.4 * u, 13), half = Math.max(3, Math.min(0.11 * u, 5));
-        if (len > 3 * d) {
-          for (const [bx, by] of [along(px, d), along(px, len - d)]) {
+        // one near each end, clear of the bus bar; a short branch has room for one in the middle
+        const d = Math.min(Math.max(0.4 * u, 13), len / 3), half = Math.max(3, Math.min(0.11 * u, 5));
+        if (len > 0) {
+          for (const [bx, by] of len >= 36 ? [along(px, d), along(px, len - d)] : [along(px, len / 2)]) {
             gBrk.append("rect").attr("class", `breaker${out || byRelay ? " open" : ""}${byRelay ? " relay" : ""}`)
               .attr("x", bx - half).attr("y", by - half).attr("width", 2 * half).attr("height", 2 * half);
             gBrk.append("rect").attr("class", "breaker-hit").attr("data-hit", `branch:${k}:b`)
