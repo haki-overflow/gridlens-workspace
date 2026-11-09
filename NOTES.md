@@ -1,4 +1,4 @@
-# Notes for the next session (v3.1 done; next: roadmap item 2, 24 h timeline)
+# Notes for the next session (v3.2 IN PROGRESS: 24 h timeline, engine part done, see below)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -68,6 +68,44 @@ happened (Replay, Close all breakers); the outcome goes to Messages. Details: AG
 - Ideas left out of v3.1 on purpose (offer, do not build unasked): relay time delays /
   inverse-time curves, generator trips and MW limits, under-frequency load shedding, a cascade
   table view (step, branch, loading, lost MW) with CSV export.
+
+## v3.2 = 24 h load + solar timeline (roadmap item 2; IN PROGRESS, Fable 5.2, 2026-11-09)
+The user sent the "Questions for you" screenshots on Fable after /clear: taken as "continue" (the
+model question). The delete-big-cases question is STILL not answered: nothing deleted.
+DONE on branch v3.2 (from v3.1), pushed: version bump 3.2 (package.json, server.py, shell.ts; do
+NOT touch package-lock.json, its version is 1.3.0), timeline.py (profile / share / solar / at_hour
+/ state / day; ran by hand on case30 and case118: 96 points in 0.7-0.9 s, 1.4 s with a breaker
+open), "Solar" added to topics.BUS_MW (actual units). NO TESTS YET for timeline.py.
+Model: the case as entered = peak (load 100 %, no sun). Bus column Solar = solar peak (pu like
+Pd), negative load at unity pf. Day = 24 hourly load and sun shares (defaults LOAD, SUN in
+timeline.py), straight line between hours; generators stay as set, Slack covers the rest.
+PLAN for the rest (small commits, one each):
+1. tests/test_timeline.py: share interpolation + wrap, at_hour (hour 19 = as entered, noon solar
+   subtracted, Qd scaled), profile errors, day() row at 19:00 equals /api/loadflow numbers, open
+   breaker gives trips / dead.
+2. API: Case.day Optional {load, sun} (bad profile -> 422 problem); `hour` query on /api/loadflow
+   and /api/cascade (apply timeline.at_hour after _prep; no hour = as today, golden unchanged);
+   POST /api/timeline(?soft=true) -> {base, load, sun, rows: day()}; GET /api/day -> defaults.
+   Run / /api/study stay on the case as entered (say so in the hint).
+3. app.ts: CaseData.day?, State.hour (null = day off); live requests add &hour=; live sig =
+   caseSig + day + hour (wantLive must also notice an hour change; caseSig itself unchanged so
+   Run staleness does not move); day series kept like the live answer (daySeries / onDay, one
+   request in flight, debounced ~300 ms, only while hour !== null and live).
+4. Toolbar: Day toggle (data-testid day; disabled when Live is off).
+5. canvas.ts: day bar as a sibling under the wrap (`.canvas-wrap.day { bottom: ~90px }`, the
+   ResizeObserver refits): Play button (15 min per 250 ms, held by Pause, loops), clock, readout
+   (Load / Solar / Slack MW, losses), SVG strip chart of load_mw and solar_mw with red marks
+   (over, dead, not ok) and amber marks (low / high voltage), a transparent range input over it
+   (data-testid hour, 0-24 step 0.25, 16 px wider than the chart so the thumb centre lines up).
+   Cascade works at any hour by itself (hour goes to /api/cascade).
+6. Solar on the diagram: PV-module glyph at the bar (left end, above), Hit kind "solar", tool
+   Solar (key S: click a bus, Solar 0.2 pu), Delete sets Solar 0; Properties: "Solar peak" field
+   + slider (slider() key type gets "Solar"); Data tables: Solar sub-tab via busView, and a Day
+   profile sub-tab (rowEditor, 24 rows Hour / Load % / Sun %, Reset to default; one undo step).
+7. tools/walkthrough.py part 6 (case30: Day on, scrub to 12:00 and 19:00, overload mark at
+   19:00 with solar off: line at 108.8 %, Play, Day off), live_check still 60 fps, AGENTS.md
+   "v3.2" section + layout line for timeline.py, this file, full suite, push.
+Tokens only for colours (theme.css); no new dependency.
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. (done in v3.1) Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
