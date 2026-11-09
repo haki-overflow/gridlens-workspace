@@ -407,7 +407,26 @@ export interface Live {
   sig: string | null;   // caseSig of the case it was solved for
   res: Rec[]; flows: Rec[]; ok: boolean; iterations: number; base: number; loss_mw: number;
   loading: (number | null)[];   // % of Rate per branch, in flows order
+  cascade?: Cascade;    // a breaker is open: what the overload relays did (res, flows = the last step)
+  play?: boolean;       // a breaker was just clicked: the diagram plays the steps
 }
+
+// Trip + cascade: while a breaker is open (a line with InService 0) the
+// answer comes from /api/cascade instead: the case as it stands, then one
+// step per branch its overload relay takes out, worst first. Buses left
+// without supply are dark (dead), not an error.
+export interface CascadeStep {
+  trip: number | null;       // the branch row that tripped to give this step (null in the first)
+  trip_pct: number | null;   // its loading when it tripped
+  res: Rec[]; flows: Rec[]; loading: (number | null)[];
+  dead: number[];            // bus numbers without supply
+  collapsed: number[][];     // parts lost to voltage collapse
+  lost_mw: number; loss_mw: number;
+}
+export interface Cascade { steps: CascadeStep[]; open: number[] }
+
+/** The breaker of a line is open (the line is out of service). */
+export const isOpen = (l: Rec) => l.InService !== undefined && l.InService !== null && Number(l.InService) === 0;
 
 let liveAns: Live | null = null;
 const liveListeners = new Set<(a: Live | null) => void>();
@@ -416,6 +435,7 @@ let liveSig: string | null = null;      // its signature: asked for, or already 
 let liveBusy = false, liveAgain = false;
 let liveDown = false;                   // the server did not answer: said once
 let liveGen = 0;                        // goes up when answers on their way stop mattering
+let playNext = false;                   // a breaker was clicked: the next cascade answer is played
 
 export const liveAnswer = () => liveAns;
 
@@ -469,10 +489,13 @@ async function liveSolve(): Promise<void> {
       try {
         // soft: bad data comes back as 200 {problems}, so a drawing in progress
         // does not fill the browser console with failed requests
-        const out = await call<Omit<Live, "sig"> & { problems?: string[] }>("POST", "/api/loadflow?soft=true", c);
+        const out = c.lines.some(isOpen) ? await cascadeSolve(c)
+          : await call<Omit<Live, "sig"> & { problems?: string[] }>("POST", "/api/loadflow?soft=true", c);
         if (gen !== liveGen) continue;   // stale: it belongs to a case that is gone
         liveDown = false;
-        setLive(out.problems ? null : { ...out, sig });   // the diagram's warning chip says what is wrong
+        const play = playNext && !liveAgain;   // played once the answer is the newest case's
+        if (play) playNext = false;
+        setLive(out.problems ? null : { ...out, sig, play });   // the diagram's warning chip says what is wrong
       } catch (e) {
         if (gen !== liveGen) continue;
         setLive(null);
@@ -485,6 +508,15 @@ async function liveSolve(): Promise<void> {
   } finally {
     liveBusy = false;
   }
+}
+
+/** /api/cascade as a live answer: the diagram's numbers are the last step's. */
+async function cascadeSolve(c: CaseData): Promise<Omit<Live, "sig"> & { problems?: string[] }> {
+  const out = await call<Cascade & { base: number; problems?: string[] }>("POST", "/api/cascade?soft=true", c);
+  if (out.problems) return { res: [], flows: [], ok: false, iterations: 0, base: 0, loss_mw: 0, loading: [], problems: out.problems };
+  const last = out.steps[out.steps.length - 1]!;
+  return { res: last.res, flows: last.flows, ok: true, iterations: 0, base: out.base, loss_mw: last.loss_mw,
+    loading: last.loading, cascade: { steps: out.steps, open: out.open } };
 }
 
 export function isStale(s: State = state): boolean {
@@ -720,6 +752,21 @@ export function slideBus(start: CaseData, i: number, patch: Rec, done: boolean):
 
 export function editLine(c: CaseData, i: number, patch: Rec, extra: Extra = {}): void {
   setState({ case: { ...c, lines: c.lines.map((l, k) => (k === i ? { ...l, ...patch } : l)) }, ...extra });
+}
+
+/** Click on a breaker: open the line (trip it) or close it again. One undo
+ *  step; in live mode the cascade that follows is played on the diagram. */
+export function toggleBreaker(c: CaseData, i: number, extra: Extra = {}): void {
+  const l = c.lines[i];
+  if (!l) return;
+  playNext = state.live;
+  editLine(c, i, { InService: isOpen(l) ? 1 : 0 }, extra);
+}
+
+/** Close every open breaker (one undo step). */
+export function closeBreakers(c: CaseData): void {
+  if (!c.lines.some(isOpen)) return;
+  setState({ case: { ...c, lines: c.lines.map((l) => (isOpen(l) ? { ...l, InService: 1 } : l)) } });
 }
 
 export interface NewCase { name: string; base: number; freq: number; units: "pu" | "actual";
