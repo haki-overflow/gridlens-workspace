@@ -704,6 +704,20 @@ export function editBus(c: CaseData, i: number, patch: Rec, extra: Extra = {}): 
   setState({ case: { ...c, bus: c.bus.map((b, k) => (k === i ? { ...b, ...patch } : b)) }, ...extra });
 }
 
+/** A slider on bus i: every step changes the case with no undo step of its
+ *  own (live mode solves each one); the last step (done) leaves one undo
+ *  step back to start, the case before the drag. */
+export function slideBus(start: CaseData, i: number, patch: Rec, done: boolean): void {
+  const c = state.case ?? start;
+  const next = { ...c, bus: c.bus.map((b, k) => (k === i ? { ...b, ...patch } : b)) };
+  if (done && next.bus[i] !== start.bus[i] && caseSig(next) !== caseSig(start)) {
+    undoStack.push(start);
+    if (undoStack.length > HISTORY) undoStack.shift();
+    redoStack.length = 0;
+  }
+  setState({ case: next }, false);
+}
+
 export function editLine(c: CaseData, i: number, patch: Rec, extra: Extra = {}): void {
   setState({ case: { ...c, lines: c.lines.map((l, k) => (k === i ? { ...l, ...patch } : l)) }, ...extra });
 }

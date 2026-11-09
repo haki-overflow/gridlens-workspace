@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isStale, liveShown, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
+import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isStale, liveShown, slideBus, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -184,20 +184,62 @@ function projectPanel(c: CaseData): HTMLElement {
   return box;
 }
 
+/** Live mode: a slider for one value of bus i (Pd or Pg), from 0 to twice
+ *  its value (at least 1 pu or base MVA). Each step is solved at once; the
+ *  drag is one undo step. field is the value's text box, kept in step. */
+function slider(c: CaseData, i: number, key: "Pd" | "Pg", label: string, field: HTMLInputElement): HTMLElement {
+  const actual = c.settings.units === "actual";
+  const toMW = actual ? 1 : c.settings.base;
+  const v0 = Number(c.bus[i]?.[key]) || 0;
+  const hi = Math.max(2 * Math.abs(v0), actual ? c.settings.base : 1);
+  const r = h("input", "pslide");
+  r.type = "range";
+  r.min = "0";
+  r.max = String(hi);
+  r.step = String(hi / 200);
+  r.value = String(Math.max(v0, 0));
+  r.dataset.testid = `slide-${key}`;
+  const name = h("span", "pl");
+  const show = (v: number) => { name.textContent = `${label} ${(v * toMW).toFixed(1)} MW`; };
+  show(v0);
+  let start: CaseData | null = null;
+  const step = (done: boolean) => {
+    start ??= cur(c);
+    const v = Number(r.value);
+    show(v);
+    field.value = field.defaultValue = String(+v.toFixed(4));
+    slideBus(start, i, { [key]: v }, done);
+    if (done) start = null;
+  };
+  r.addEventListener("input", () => step(false));
+  r.addEventListener("change", () => step(true));
+  r.title = `Drag to change ${key}: the diagram follows at once`;
+  const row = h("label", "prow pslide-row");
+  row.append(name, r);
+  return row;
+}
+
 function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const b = c.bus[i] ?? {};
   const box = h("div", "props");
   const [g, body] = group(`Bus ${i + 1}`);
   const ed = (k: string) => (v: number) => editBus(cur(c), i, { [k]: v });
+  const pg = numInput(b.Pg, ed("Pg")), pd = numInput(b.Pd, ed("Pd"));
   body.append(
     row("Type", selectInput(["Slack", "PV", "PQ"], String(b.Type ?? "PQ"), (v) => editBus(cur(c), i, { Type: v }))),
     row("V setpoint", numInput(b.V, ed("V")), "pu"),
-    row("Pg", numInput(b.Pg, ed("Pg")), "pu"),
+    row("Pg", pg, "pu"),
     row("Qg", numInput(b.Qg, ed("Qg")), "pu"),
-    row("Pd", numInput(b.Pd, ed("Pd")), "pu"),
+    row("Pd", pd, "pu"),
     row("Qd", numInput(b.Qd, ed("Qd")), "pu"),
     row("Shunt Bs", numInput(b.Bs ?? 0, ed("Bs")), "pu"));
-  box.append(g);
+  if (s.live) {   // the Slack's Pg is an answer, not a set-point: no slider for it
+    const [gl, bl] = group("Sliders");
+    if (b.Type === "PV") bl.append(slider(c, i, "Pg", "Generator", pg));
+    bl.append(slider(c, i, "Pd", "Load", pd));
+    box.append(gl);
+  }
+  box.prepend(g);
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete bus ${i + 1}`, () => delBus(cur(c), i), true));
   box.append(acts, addActs(c, i + 1));
@@ -284,7 +326,9 @@ export function paintProps(el: HTMLElement, s: State): void {
   }
   const sel = s.selection;
   const key = sel ? `${sel.kind}:${sel.index}:${c.bus.length}:${c.lines.length}:${c.settings.qlim}` : `project:${c.settings.qlim}`;
-  const focused = el.contains(document.activeElement) && document.activeElement !== el;
+  // a slider held down counts as focused (not every browser focuses one on click)
+  const focused = el.contains(document.activeElement) && document.activeElement !== el
+    || !!el.querySelector(".pslide:active");
   const stale = !!s.results && isStale(s);
   if (focused && key === lastKey) {
     el.querySelector(".props")?.classList.toggle("stale", stale);

@@ -309,6 +309,10 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .prow input[readonly] { background: transparent; border-color: transparent; }
 .prow.ro .pv { font-family: var(--mono); text-align: right; }
 .prow input[type=checkbox] { justify-self: end; accent-color: var(--muted); }
+/* live mode sliders: the value is written in the label, the slider takes the rest */
+.prow.pslide-row { grid-template-columns: 40% minmax(0, 1fr); }
+.prow .pl { font-variant-numeric: tabular-nums; }
+.pslide { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 
 /* ---- clickable report rows -------------------------------------------------- */
 .grid tr.click { cursor: pointer; transition: background-color 120ms; }
