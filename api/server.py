@@ -257,12 +257,20 @@ def study(case: Case):
 
 
 @app.post("/api/loadflow")
-def loadflow(case: Case):
+def loadflow(case: Case, soft: bool = False):
     """Live mode: the main load flow alone (the fallback chain and Q limits
     as in /api/study, same res and flows), without the method check, N-1 or
     the P-V curve, so it can run again after every edit. loading is the %
-    of Rate per branch, in flows order (null where a branch has no Rate)."""
-    b, l, res, flows, ok, hist, _, _ = _loadflow(case)
+    of Rate per branch, in flows order (null where a branch has no Rate).
+    With ?soft=true bad data is answered 200 {"problems", "notes"} instead of
+    422: the diagram asks after every edit of a drawing in progress, and a
+    browser logs every 4xx as an error."""
+    try:
+        b, l, res, flows, ok, hist, _, _ = _loadflow(case)
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
     base = case.settings.base
     # a ready JSONResponse: FastAPI's own encoder would walk every number again
     return JSONResponse({

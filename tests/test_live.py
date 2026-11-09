@@ -81,6 +81,17 @@ def test_bad_data_is_a_422_with_problems():
     assert r.status_code == 422 and "Slack" in r.json()["problems"][0]
 
 
+def test_soft_answers_bad_data_with_200_and_the_same_problems():
+    case = preset("5-bus (demo)")
+    case["lines"][0]["To"] = 99
+    hard = client.post("/api/loadflow", json=case)
+    soft = client.post("/api/loadflow?soft=true", json=case)
+    assert hard.status_code == 422 and soft.status_code == 200
+    assert soft.json() == hard.json() and soft.json()["problems"]
+    good = preset("5-bus (demo)")
+    assert client.post("/api/loadflow?soft=true", json=good).json() == live(good)
+
+
 def test_gate_case2383wp_answers_in_under_200_ms():
     raw = json.dumps(imported("case2383wp"))
     best = 1e9

@@ -463,14 +463,16 @@ async function liveSolve(): Promise<void> {
       const c = state.case, sig = liveSig, gen = liveGen;
       if (!c || !state.live) break;
       try {
-        const out = await call<Omit<Live, "sig">>("POST", "/api/loadflow", c);
+        // soft: bad data comes back as 200 {problems}, so a drawing in progress
+        // does not fill the browser console with failed requests
+        const out = await call<Omit<Live, "sig"> & { problems?: string[] }>("POST", "/api/loadflow?soft=true", c);
         if (gen !== liveGen) continue;   // stale: it belongs to a case that is gone
         liveDown = false;
-        setLive({ ...out, sig });
+        setLive(out.problems ? null : { ...out, sig });   // the diagram's warning chip says what is wrong
       } catch (e) {
         if (gen !== liveGen) continue;
-        setLive(null);   // bad data (422): the diagram's warning chip says what is wrong
-        if (!(e instanceof ApiError && e.status === 422) && !liveDown) {
+        setLive(null);
+        if (!liveDown) {
           liveDown = true;
           report(e, "Live mode");
         }
