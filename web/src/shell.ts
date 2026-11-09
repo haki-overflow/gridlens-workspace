@@ -1,6 +1,6 @@
 // Workspace shell: layout, splitters, tabs, toolbar, title/status.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { VIEWS, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, loadPreset, navigate, onJob, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
+import { VIEWS, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, liveShown, loadPreset, navigate, onJob, onLive, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
 import { openWizard } from "./documents";
 import { mountOutput, paintProps } from "./panels";
 import { ICON, editingText, h } from "./ui";
@@ -431,6 +431,8 @@ const esc = (s: unknown) => String(s).replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
 
 export function solution(s: State): [string, string] {
+  const fresh = s.results && !isStale(s);
+  if (!fresh && liveShown(s)) return ["LIVE", "ok"];   // the load flow alone, solved on every edit
   if (!s.results) return ["NOT SOLVED", "bad"];
   if (isStale(s)) return ["STALE", "stale"];
   return s.results.ok ? ["SOLVED", "ok"] : ["NOT SOLVED", "bad"];
@@ -440,7 +442,9 @@ export function mountChrome(read: HTMLElement, status: HTMLElement, outTabs: HTM
   out: HTMLElement, props: HTMLElement): void {
   mountOutput(outTabs, out);
 
-  const paint = (s: State) => {
+  // the readouts also follow live answers; the Properties panel does not
+  // (it would be rebuilt under a slider being dragged)
+  const readouts = (s: State) => {
     const c = s.case;
     const st = c?.settings;
     const [sol, cls] = solution(s);
@@ -458,13 +462,17 @@ export function mountChrome(read: HTMLElement, status: HTMLElement, outTabs: HTM
       `<div><b>Iterations</b>${r ? r.its : "-"}</div>` +
       `<div><b>Tolerance</b>${r ? r.tol : st?.tol ?? "-"}</div>` +
       `<div class="fill"><b>Status</b>${currentJob() ? "Study running" : sol === "SOLVED" ? "Converged"
-        : sol === "STALE" ? "Stale: press Run (F5)" : r ? "Not converged" : "Ready"}</div>` +
+        : sol === "LIVE" ? "Live load flow" : sol === "STALE" ? "Stale: press Run (F5)"
+        : r ? "Not converged" : "Ready"}</div>` +
       `<div class="file">${esc(s.fileName)}</div>`;
-
+  };
+  const paint = (s: State) => {
+    readouts(s);
     paintProps(props, s);
   };
   subscribe(paint);
   onJobChange(() => paint(getState()));
+  onLive(() => readouts(getState()));
   paint(getState());
 }
 
@@ -536,6 +544,9 @@ export function mountHint(el: HTMLElement): void {
     if (currentJob() && (!s.results || isStale(s))) {
       [text, label, act] = ["The study is running: its progress is in the toolbar, the results appear when it "
         + "finishes.", "Stop", () => void stop()];
+    } else if ((!s.results || isStale(s)) && liveShown(s)) {
+      [text, label, act] = ["Live: voltages and flows follow every edit. Press Run (F5) for the full study "
+        + "(N-1, P-V curve).", "Run", () => void run()];
     } else if (!s.results && !s.case.lines.length) {
       [text, label, act] = ["Draw the network with the tools on the diagram, or fill in the tables.",
         "Data tables", () => navigate("case-tables")];
@@ -558,6 +569,7 @@ export function mountHint(el: HTMLElement): void {
   };
   subscribe(paint);
   onJobChange(() => paint(getState()));
+  onLive(() => paint(getState()));
   paint(getState());
 }
 

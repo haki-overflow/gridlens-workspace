@@ -419,6 +419,9 @@ let liveGen = 0;                        // goes up when answers on their way sto
 
 export const liveAnswer = () => liveAns;
 
+/** Live mode is showing a converged load flow (the diagram's voltages and flows). */
+export const liveShown = (s: State = state) => s.live && !!liveAns?.ok;
+
 export function onLive(fn: (a: Live | null) => void): () => void {
   liveListeners.add(fn);
   return () => liveListeners.delete(fn);
@@ -430,8 +433,6 @@ function setLive(a: Live | null): void {
   for (const fn of liveListeners) fn(a);
 }
 
-/** Called after every state change: ask for a new answer when the case
- *  itself changed (moving a bar does not change it). */
 /** Forget the answer shown and any on its way; the next look solves again. */
 function dropLive(): void {
   liveGen += 1;
@@ -439,6 +440,8 @@ function dropLive(): void {
   setLive(null);
 }
 
+/** Called after every state change: ask for a new answer when the case
+ *  itself changed (moving a bar does not change it). */
 function wantLive(): void {
   if (!state.live || !state.case) {
     if (liveSig !== null || liveAns) dropLive();

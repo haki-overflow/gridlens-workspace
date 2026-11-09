@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isStale, navigateView, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
+import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isStale, liveShown, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -26,7 +26,8 @@ export function mountNav(el: HTMLElement): void {
 
   const paint = (s: State) => {
     const c = s.case;
-    const [sol, cls] = !s.results ? ["Not solved yet", "locked"]
+    const [sol, cls] = (!s.results || isStale(s)) && liveShown(s) ? ["Live load flow", "ok"]
+      : !s.results ? ["Not solved yet", "locked"]
       : isStale(s) ? ["Results out of date", "stale"] : ["Solved", "ok"];
     caseCard.replaceChildren(h("div", "cname", c ? c.name : "No case"),
       h("div", "cmeta", c ? `${c.bus.length} buses, ${c.lines.length} branches` : ""),
@@ -49,6 +50,7 @@ export function mountNav(el: HTMLElement): void {
     }));
   };
   subscribe(paint);
+  onLive(() => paint(getState()));
   paint(getState());
 }
 
