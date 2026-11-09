@@ -281,6 +281,7 @@ export interface State {
   started: boolean; // false until the user picks an example, a file or textbook data
   conversion: { zones: Rec[]; table: Rec[] } | null; // textbook per-unit check, for the worked answer
   outage: number | null; // index of the line shown tripped on the diagram
+  live: boolean; // live mode: the load flow is solved again after every edit
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -297,7 +298,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });
@@ -344,6 +345,7 @@ export function setState(patch: Partial<State>, history = true): void {
   }
   state = { ...state, ...patch };
   for (const fn of listeners) fn(state);
+  wantLive();
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     try {
@@ -385,6 +387,84 @@ export function redo(): void {
 export function caseSig(c: CaseData | null): string | null {
   // bar positions (x, y) only place the diagram; they do not change results
   return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, ...b }) => b), c.lines, c.settings]) : null;
+}
+
+// ---- live --------------------------------------------------------------
+
+// Live mode: every edit that changes the case is solved again with
+// /api/loadflow (the load flow alone, no N-1 or P-V curve). The answer is
+// kept out of the state and has its own listeners, like the jobs: only the
+// diagram repaints when one arrives, and it is not written to localStorage.
+// One request is in flight at a time; edits made meanwhile collapse into a
+// single follow-up with the newest case.
+export interface Live {
+  sig: string | null;   // caseSig of the case it was solved for
+  res: Rec[]; flows: Rec[]; ok: boolean; iterations: number; base: number; loss_mw: number;
+  loading: (number | null)[];   // % of Rate per branch, in flows order
+}
+
+let liveAns: Live | null = null;
+const liveListeners = new Set<(a: Live | null) => void>();
+let liveCase: CaseData | null = null;   // the case object last looked at
+let liveSig: string | null = null;      // its signature: asked for, or already answered
+let liveBusy = false, liveAgain = false;
+let liveDown = false;                   // the server did not answer: said once
+
+export const liveAnswer = () => liveAns;
+
+export function onLive(fn: (a: Live | null) => void): () => void {
+  liveListeners.add(fn);
+  return () => liveListeners.delete(fn);
+}
+
+function setLive(a: Live | null): void {
+  if (a === liveAns) return;
+  liveAns = a;
+  for (const fn of liveListeners) fn(a);
+}
+
+/** Called after every state change: ask for a new answer when the case
+ *  itself changed (moving a bar does not change it). */
+function wantLive(): void {
+  if (!state.live || !state.case) {
+    liveCase = liveSig = null;
+    setLive(null);
+    return;
+  }
+  if (state.case === liveCase) return;
+  liveCase = state.case;
+  const sig = caseSig(state.case);
+  if (sig === liveSig) return;
+  liveSig = sig;
+  void liveSolve();
+}
+
+async function liveSolve(): Promise<void> {
+  if (liveBusy) {
+    liveAgain = true;
+    return;
+  }
+  liveBusy = true;
+  try {
+    do {
+      liveAgain = false;
+      const c = state.case, sig = liveSig;
+      if (!c || !state.live) break;
+      try {
+        const out = await call<Omit<Live, "sig">>("POST", "/api/loadflow", c);
+        liveDown = false;
+        setLive({ ...out, sig });
+      } catch (e) {
+        setLive(null);   // bad data (422): the diagram's warning chip says what is wrong
+        if (!(e instanceof ApiError && e.status === 422) && !liveDown) {
+          liveDown = true;
+          report(e, "Live mode");
+        }
+      }
+    } while (liveAgain);
+  } finally {
+    liveBusy = false;
+  }
 }
 
 export function isStale(s: State = state): boolean {
@@ -639,3 +719,5 @@ export function newCase(o: NewCase = { name: "New network", base: 100, freq: 50,
 export function newNetwork(): void {
   newCase();
 }
+
+wantLive();   // a project restored from the last session is solved at once

@@ -3,7 +3,7 @@
 import * as d3 from "d3";
 import {
   ApiError, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, delBus, delLine, editBus, getState, jobRun,
-  jobText, post, report, setState, subscribe, type CaseData, type Rec, type Selection, type State,
+  jobText, liveAnswer, onLive, post, report, setState, subscribe, type CaseData, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
 import { h, isTyping } from "./ui";
@@ -14,7 +14,7 @@ import { h, isTyping } from "./ui";
 // /api/layout (oneline.layout, the same as the Streamlit diagram; a case
 // without positions on every bus goes through a layout job, which can take
 // minutes on a big case and shows its progress in a chip); bus colours
-// from the last results. Wheel = zoom, drag empty space = pan,
+// from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
 // Transformer (T), Generator (G), Load (D), Delete (Del); Esc = Select.
 //
@@ -217,7 +217,11 @@ registerDoc("canvas", (el) => {
   lay.setAttribute("aria-live", "polite");
   let layJob: string | null = null;      // the layout job of the latest request
   let laying = false;                    // a case without positions waits for its layout
-  chips.append(chip, warn, lay);
+  const liveChip = h("div", "canvas-warn");   // live mode: the load flow has no answer
+  liveChip.hidden = true;
+  liveChip.textContent = "Live: the load flow does not converge with this data";
+  liveChip.title = "Press Run (F5) for the reason.";
+  chips.append(chip, warn, liveChip, lay);
   const hint = h("div", "canvas-hint");
   hint.setAttribute("aria-live", "polite");
   const top = h("div", "canvas-top");   // tools on the right, chips left of them (or below)
@@ -342,8 +346,16 @@ registerDoc("canvas", (el) => {
     const sel = s.selection;
     const od = fresh && s.outage !== null && outageData && outageData.k === s.outage
       && outageData.sig === s.solvedSig ? outageData : null;
-    const resRows = od ? od.res : fresh?.res;
-    const flowRows = od ? od.flows : fresh?.flows;
+    // live mode: the answer to the latest edit, as long as its rows are this
+    // case's rows (an answer still on its way keeps the one before it on screen)
+    const ans = s.live ? liveAnswer() : null;
+    const fits = !!ans && ans.res.length === c.bus.length && ans.flows.length === c.lines.length;
+    const live = fits && ans!.ok && !od ? ans : null;
+    liveChip.hidden = !(fits && !ans!.ok);
+    const resRows = od ? od.res : live ? live.res : fresh?.res;
+    const flowRows = od ? od.flows : live ? live.flows : fresh?.flows;
+    const vlo = live ? c.settings.vmin : fresh?.vmin ?? 0, vhi = live ? c.settings.vmax : fresh?.vmax ?? 0;
+    const base = live ? live.base : fresh?.base ?? 0;
     if (fresh && s.outage !== null) {
       const l = c.lines[s.outage];
       const cut = od?.cut.length ? ` - bus ${od.cut.join(", ")} cut off (${od.lost.toFixed(1)} MW of load lost)` : "";
@@ -384,7 +396,7 @@ registerDoc("canvas", (el) => {
       const xl = X(x - w / 2), xr = X(x + w / 2), yy = Y(y);
       const res = resRows?.[i];
       const v = res && !od?.cut.includes(i + 1) ? Number(res["V (pu)"]) : NaN;   // cut off: grey
-      const colour = Number.isFinite(v) ? BAND(v, fresh!.vmin, fresh!.vmax) : "var(--muted)";
+      const colour = Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
       const isSel = sel?.kind === "bus" && sel.index === i;
       gBus.append("line").attr("class", "bar-line").attr("x1", xl).attr("x2", xr)
         .attr("y1", yy).attr("y2", yy)
@@ -426,7 +438,7 @@ registerDoc("canvas", (el) => {
       }
     });
 
-    if (s.view.flows && fresh && flowRows && values) {
+    if (s.view.flows && flowRows && values) {
       G.routes.forEach((pts, k) => {
         if (!pts || (od && k === s.outage)) return;
         const f = flowRows[od && s.outage !== null && k > s.outage ? k - 1 : k] as Rec | undefined;
@@ -435,7 +447,7 @@ registerDoc("canvas", (el) => {
         const horiz = Math.abs(dir[0]) > Math.abs(dir[1]);
         gText.append("text").attr("class", "flow-label").attr("x", horiz ? X(at[0]) : X(at[0]) + 5)
           .attr("y", horiz ? Y(at[1]) - 5 : Y(at[1])).attr("text-anchor", horiz ? "middle" : "start")
-          .text(`${(Number(f.P_ij) * fresh.base).toFixed(1)} MW`);
+          .text(`${(Number(f.P_ij) * base).toFixed(1)} MW`);
       });
     }
 
@@ -685,5 +697,6 @@ registerDoc("canvas", (el) => {
     schedule();
   };
   subscribe(onState);
+  onLive(schedule);
   onState(getState());
 });
