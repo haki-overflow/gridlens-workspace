@@ -253,6 +253,8 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .canvas-wrap svg { width: 100%; height: 100%; display: block; cursor: grab;
   shape-rendering: geometricPrecision; text-rendering: geometricPrecision; }
 .canvas-wrap svg:active { cursor: grabbing; }
+/* live mode's flow dots: over the diagram, under the tools and chips; clicks go through */
+.canvas-wrap .flow-dots { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .canvas-wrap .gridpat line { stroke: var(--grid); stroke-width: 1px; shape-rendering: crispEdges; }
 .gridrect { pointer-events: none; }
 .bar-line { stroke-width: 5px; stroke-linecap: butt; transition: stroke 120ms; }
@@ -318,13 +320,13 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .outage-chip { padding: 2px 8px;
   font-size: 11px; color: var(--red); background: var(--panel); border: 1px solid var(--red);
   cursor: pointer; }
-.canvas-warn { padding: 2px 8px; font-size: 11px; color: var(--amber); background: var(--panel);
+.canvas-warn, .live-warn { padding: 2px 8px; font-size: 11px; color: var(--amber); background: var(--panel);
   border: 1px solid var(--amber-border); cursor: help; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 100%; }
 .layout-chip { padding: 2px 8px; font-size: 11px; color: var(--text); background: var(--panel);
   border: 1px solid var(--axis); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 100%; font-variant-numeric: tabular-nums; }
-.outage-chip[hidden], .canvas-warn[hidden], .layout-chip[hidden] { display: none; }
+.outage-chip[hidden], .canvas-warn[hidden], .live-warn[hidden], .layout-chip[hidden] { display: none; }
 .bus-hit { cursor: move; }
 
 /* ---- drawing tools ------------------------------------------------------------ */

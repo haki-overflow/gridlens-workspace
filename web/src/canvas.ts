@@ -120,6 +120,97 @@ function hitOf(el: EventTarget | Element | null): Hit | null {
   return { kind: kind as Hit["kind"], i: Number(i) };
 }
 
+// ---- flow dots ---------------------------------------------------------
+
+// Live mode: dots run along every branch the way the power flows, faster
+// the more it carries (as the current dots of Falstad's circuit simulator).
+// They are drawn on a <canvas> over the SVG, so the SVG is not rebuilt 60
+// times a second: draw() hands over the branches on screen as pixel
+// polylines and the loop here only moves the dots. It stops while there is
+// nothing to show, the tab or the diagram is hidden, or the user asked the
+// system for reduced motion (then the dots stand still).
+
+/** One branch on screen: pixel points in the direction of the flow. */
+interface DotPath { k: number; pts: number[]; len: number; speed: number }
+
+const DOT_GAP = 18;     // px between the dots of a branch
+const DOT_SPEED = 60;   // px/s at 100 % of the rating (or at the largest flow of the case)
+const DOT_SLOW = 6;     // px/s added for any flow, so its direction can be read
+const DOT_MAX = 6000;   // dots on screen at most: the gap grows beyond it
+
+function flowDots(wrap: HTMLElement) {
+  const el = document.createElement("canvas");
+  el.className = "flow-dots";
+  el.setAttribute("aria-hidden", "true");
+  const ctx = el.getContext("2d")!;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let paths: DotPath[] = [];
+  let phase = new Float64Array(0);   // px each branch's dots have travelled
+  let gap = DOT_GAP, radius = 2.5, colour = "", raf = 0, last = 0;
+
+  const paint = () => {
+    const dpr = window.devicePixelRatio || 1, w = wrap.clientWidth, hgt = wrap.clientHeight;
+    if (el.width !== Math.round(w * dpr) || el.height !== Math.round(hgt * dpr)) {
+      el.width = Math.round(w * dpr);
+      el.height = Math.round(hgt * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, hgt);
+    if (!paths.length) return;
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    for (const p of paths) {
+      // an even gap near DOT_GAP, so a dot enters as another leaves
+      const g = p.len / Math.max(1, Math.round(p.len / gap));
+      let d = phase[p.k]! % g, done = 0;
+      for (let j = 2; j < p.pts.length; j += 2) {
+        const ax = p.pts[j - 2]!, ay = p.pts[j - 1]!, bx = p.pts[j]!, by = p.pts[j + 1]!;
+        const seg = Math.hypot(bx - ax, by - ay);
+        for (; d < done + seg; d += g) {
+          const f = (d - done) / seg, x = ax + (bx - ax) * f, y = ay + (by - ay) * f;
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, 2 * Math.PI);
+        }
+        done += seg;
+      }
+    }
+    ctx.fill();
+  };
+
+  const moving = () => paths.length > 0 && !document.hidden && wrap.offsetParent !== null && !still.matches;
+  const tick = (now: number) => {
+    raf = 0;
+    if (!moving()) return;
+    const dt = Math.min((now - last) / 1000, 0.1);   // after a pause the dots do not jump
+    last = now;
+    for (const p of paths) phase[p.k]! += p.speed * dt;
+    paint();
+    raf = requestAnimationFrame(tick);
+  };
+  const start = () => {
+    if (raf || !moving()) return;
+    last = performance.now();
+    raf = requestAnimationFrame(tick);
+  };
+  document.addEventListener("visibilitychange", start);
+  still.addEventListener("change", () => { paint(); start(); });
+
+  return {
+    el,
+    /** The branches to animate (of a case with n branches); small dots when zoomed far out. */
+    set(next: DotPath[], n: number, small: boolean): void {
+      paths = next;
+      if (phase.length !== n) phase = new Float64Array(n);
+      const count = next.reduce((a, p) => a + Math.max(1, Math.round(p.len / DOT_GAP)), 0);
+      gap = DOT_GAP * Math.max(1, count / DOT_MAX);
+      radius = small ? 1.5 : 2.5;
+      colour = getComputedStyle(wrap).getPropertyValue("--c1").trim();
+      if (!raf) paint();   // a still frame, or the cleared canvas
+      start();
+    },
+  };
+}
+
 registerDoc("canvas", (el) => {
   const wrap = h("div", "canvas-wrap");
   el.append(wrap);
@@ -133,6 +224,8 @@ registerDoc("canvas", (el) => {
   const grid = svg.append("rect").attr("class", "gridrect").attr("width", "100%").attr("height", "100%")
     .attr("fill", "url(#gl-grid)");
   const gBranch = svg.append("g"), gBus = svg.append("g"), gText = svg.append("g"), gOver = svg.append("g");
+  const dots = flowDots(wrap);
+  wrap.append(dots.el);
 
   let t = d3.zoomIdentity;
   let tool: Tool = "select";
@@ -217,7 +310,7 @@ registerDoc("canvas", (el) => {
   lay.setAttribute("aria-live", "polite");
   let layJob: string | null = null;      // the layout job of the latest request
   let laying = false;                    // a case without positions waits for its layout
-  const liveChip = h("div", "canvas-warn");   // live mode: the load flow has no answer
+  const liveChip = h("div", "live-warn");   // live mode: the load flow has no answer
   liveChip.hidden = true;
   liveChip.textContent = "Live: the load flow does not converge with this data";
   liveChip.title = "Press Run (F5) for the reason.";
@@ -330,9 +423,9 @@ registerDoc("canvas", (el) => {
     gText.selectAll("*").remove();
     gOver.selectAll("*").remove();
     const c = s.case;
-    if (!c) return;
-    if (laying && !matched(c) && !ownXY(c)) {   // only the layout chip, no row of unplaced buses
+    if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
+      dots.set([], 0, false);
       return;
     }
     const G = geo(c);
@@ -451,11 +544,50 @@ registerDoc("canvas", (el) => {
       });
     }
 
+    dots.set(live ? dotPaths(c, G, live.flows, live.base, X, Y, vw, vh) : [], c.lines.length, !values);
+
     if (rubber) {
       gOver.append("line").attr("class", "rubber").attr("x1", rubber.x0).attr("y1", rubber.y0)
         .attr("x2", rubber.x).attr("y2", rubber.y);
     }
   };
+
+  /** The branches on screen that carry power, as pixel polylines in the
+   *  direction of the flow (P_ij > 0: From -> To). Speed follows |P| as a
+   *  share of the branch's Rate, or of the largest flow where it has none. */
+  function dotPaths(c: CaseData, G: Geo, flows: Rec[], base: number, X: (x: number) => number,
+    Y: (y: number) => number, vw: number, vh: number): DotPath[] {
+    const out: DotPath[] = [];
+    const pmax = flows.reduce((m, f) => Math.max(m, Math.abs(Number(f.P_ij)) || 0), 0);
+    // how far a route's end is from a bus bar, in diagram units
+    const off = (p: Pt, i: number) =>
+      Math.hypot(Math.max(Math.abs(p[0] - G.cx[i]!) - G.w[i]! / 2, 0), p[1] - G.cy[i]!);
+    G.routes.forEach((route, k) => {
+      const P = Number(flows[k]?.P_ij);
+      if (!route || route.length < 2 || !(Math.abs(P) > 1e-9)) return;
+      const pts: number[] = [];
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, len = 0;
+      route.forEach((p, j) => {
+        const x = X(p[0]), y = Y(p[1]);
+        if (j) len += Math.hypot(x - pts[2 * j - 2]!, y - pts[2 * j - 1]!);
+        pts.push(x, y);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      });
+      if (x1 < 0 || x0 > vw || y1 < 0 || y0 > vh || !(len > 0)) return;   // off screen
+      const from = num(c.lines[k]!.From) - 1;
+      const fromFirst = off(route[0]!, from) <= off(route[route.length - 1]!, from);
+      if (fromFirst !== P > 0) {   // run the points the way the power goes
+        for (let a = 0, b = pts.length - 2; a < b; a += 2, b -= 2) {
+          [pts[a], pts[b]] = [pts[b]!, pts[a]!];
+          [pts[a + 1], pts[b + 1]] = [pts[b + 1]!, pts[a + 1]!];
+        }
+      }
+      const rate = num(c.lines[k]!.Rate);
+      const share = rate > 0 ? Math.abs(P) * base / rate : Math.abs(P) / pmax;
+      out.push({ k, pts, len, speed: DOT_SLOW + DOT_SPEED * Math.min(share, 1.5) });
+    });
+    return out;
+  }
 
   /** Midpoint and unit direction of the longest segment of a route. */
   function longest(pts: Pt[]): [Pt, Pt] {
