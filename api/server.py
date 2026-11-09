@@ -256,6 +256,22 @@ def study(case: Case):
     return _study(case, b, l, notes)
 
 
+@app.post("/api/loadflow")
+def loadflow(case: Case):
+    """Live mode: the main load flow alone (the fallback chain and Q limits
+    as in /api/study, same res and flows), without the method check, N-1 or
+    the P-V curve, so it can run again after every edit. loading is the %
+    of Rate per branch, in flows order (null where a branch has no Rate)."""
+    b, l, res, flows, ok, hist, _, _ = _loadflow(case)
+    base = case.settings.base
+    # a ready JSONResponse: FastAPI's own encoder would walk every number again
+    return JSONResponse({
+        "res": to_json(res), "flows": to_json(flows), "ok": bool(ok),
+        "iterations": len(hist) - 1, "base": base,
+        "loss_mw": float(flows["Loss_P"].sum() * base),
+        "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())})
+
+
 # -------------------------------------------------------------------- jobs
 class JobIn(BaseModel):
     kind: Literal["study", "layout"] = Field(
