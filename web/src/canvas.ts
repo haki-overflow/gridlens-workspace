@@ -2,8 +2,9 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, delBus, delLine, editBus, getState, jobRun,
-  jobText, liveAnswer, onLive, post, report, setState, subscribe, type CaseData, type Live, type Rec, type Selection, type State,
+  ApiError, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, closeBreakers, delBus, delLine, editBus, getState,
+  isOpen, jobRun, jobText, liveAnswer, log, onLive, post, report, setState, subscribe, toggleBreaker,
+  type CaseData, type CascadeStep, type Live, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
 import { h, isTyping } from "./ui";
@@ -17,6 +18,8 @@ import { h, isTyping } from "./ui";
 // from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
 // Transformer (T), Generator (G), Load (D), Delete (Del); Esc = Select.
+// Every branch has a breaker at each end (a small square, drawn once the
+// zoom shows values): a click with the Select tool opens or closes it.
 //
 // Semantic zoom: the d3 zoom transform t is NOT put on a <g>. Every point is
 // drawn at screen coordinates t.applyX(x), t.applyY(y), so strokes and text
@@ -27,12 +30,13 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load"; i: number }
+interface Hit { kind: "bus" | "branch" | "gen" | "load"; i: number; breaker?: boolean }
 type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
-    hint: "Click to select, drag a bar to move it, drag empty space to pan, wheel to zoom. Double-click to edit." },
+    hint: "Click to select, drag a bar to move it, drag empty space to pan, wheel to zoom. Double-click to edit. "
+      + "Click a breaker (the squares on a line) to trip it." },
   { id: "bus", label: "Bus", key: "B", hint: "Click empty canvas to add a PQ bus. Esc returns to Select." },
   { id: "line", label: "Line", key: "L", hint: "Press on a bus, drag to another bus and release to add a line." },
   { id: "trafo", label: "Transformer", key: "T",
@@ -116,8 +120,8 @@ const sigOf = (c: CaseData | null) => c ? JSON.stringify([c.name, c.bus.length,
 function hitOf(el: EventTarget | Element | null): Hit | null {
   const tag = (el as Element | null)?.closest?.("[data-hit]")?.getAttribute("data-hit");
   if (!tag) return null;
-  const [kind, i] = tag.split(":");
-  return { kind: kind as Hit["kind"], i: Number(i) };
+  const [kind, i, brk] = tag.split(":");
+  return { kind: kind as Hit["kind"], i: Number(i), breaker: brk === "b" };
 }
 
 // ---- flow dots ---------------------------------------------------------
@@ -138,6 +142,21 @@ const DOT_SPEED = 60;   // px/s at 100 % of the rating (or at the largest flow o
 const DOT_SLOW = 6;     // px/s added for any flow, so its direction can be read
 const DOT_MAX = 6000;   // dots on screen at most: the gap grows beyond it
 const ARROW_GAP = 3;    // reduced motion: one arrow per this many dot gaps
+const STEP_MS = 1100;   // cascade playback: time each step stays on screen
+
+/** The point d px along a pixel polyline (x, y, x, y, ...) from its start. */
+function along(pts: number[], d: number): Pt {
+  for (let j = 2; j < pts.length; j += 2) {
+    const ax = pts[j - 2]!, ay = pts[j - 1]!, bx = pts[j]!, by = pts[j + 1]!;
+    const seg = Math.hypot(bx - ax, by - ay);
+    if (d <= seg || j === pts.length - 2) {
+      const f = seg > 0 ? Math.min(d / seg, 1) : 0;
+      return [ax + (bx - ax) * f, ay + (by - ay) * f];
+    }
+    d -= seg;
+  }
+  return [pts[0] ?? 0, pts[1] ?? 0];
+}
 
 function flowDots(wrap: HTMLElement) {
   const el = document.createElement("canvas");
@@ -242,7 +261,8 @@ registerDoc("canvas", (el) => {
   const patH = pat.append("line"), patV = pat.append("line");
   const grid = svg.append("rect").attr("class", "gridrect").attr("width", "100%").attr("height", "100%")
     .attr("fill", "url(#gl-grid)");
-  const gBranch = svg.append("g"), gBus = svg.append("g"), gText = svg.append("g"), gOver = svg.append("g");
+  const gBranch = svg.append("g"), gBrk = svg.append("g"), gBus = svg.append("g"), gText = svg.append("g"),
+    gOver = svg.append("g");
   const dots = flowDots(wrap);
   wrap.append(dots.el);
 
@@ -333,12 +353,83 @@ registerDoc("canvas", (el) => {
   liveChip.hidden = true;
   liveChip.textContent = "Live: the load flow does not converge with this data";
   liveChip.title = "Press Run (F5) for the reason.";
+  // trip + cascade: what the open breakers and the overload relays did
+  const cas = h("div", "cascade-chip");
+  cas.hidden = true;
+  cas.setAttribute("aria-live", "polite");
+  cas.dataset.testid = "cascade";
+  const casText = h("span", "ctext");
+  const chipBtn = (label: string, title: string, id: string, on: () => void) => {
+    const b = h("button", "cbtn", label);
+    b.type = "button";
+    b.title = title;
+    b.dataset.testid = id;
+    b.addEventListener("click", (e) => { e.stopPropagation(); on(); });
+    return b;
+  };
+  const casReplay = chipBtn("Replay", "Play the cascade again from the first trip", "cascade-replay", () => replay());
+  const casClose = chipBtn("Close all breakers", "Put every open line back in service (Ctrl+Z undoes it)",
+    "cascade-close", () => { const c = getState().case; if (c) closeBreakers(c); });
+  cas.append(casText, casReplay, casClose);
   chips.append(chip, warn, liveChip, lay);
+
+  // Cascade playback. A live answer with a cascade shows its last step at
+  // once, unless a breaker click asked for it to be played (Live.play): then
+  // the steps follow each other STEP_MS apart (held while Pause is on). With
+  // reduced motion nothing is played: the last step is simply there.
+  let casFor: Live | null = null;   // the answer the step counter belongs to
+  let casAt = 0, casTimer = 0, casPlayed = false;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  const lineName = (c: CaseData, k: number) => {
+    const l = c.lines[k];
+    return `${l?.Kind === "trafo" ? "transformer" : "line"} ${l?.From}-${l?.To}`;
+  };
+  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  /** The outcome in words: "3 branches tripped on overload · 4 buses dark · 41.9 MW of load lost". */
+  const casSummary = (steps: CascadeStep[], at: number) => {
+    const st = steps[at]!, parts: string[] = [];
+    if (at > 0) parts.push(`${plural(at, "branch", "branches")} tripped on overload`);
+    if (st.collapsed.length) parts.push("voltage collapse");
+    if (st.dead.length) parts.push(`${plural(st.dead.length, "bus", "buses")} dark`, `${st.lost_mw.toFixed(1)} MW of load lost`);
+    return parts.join(" · ");
+  };
+  const casTick = () => {
+    clearTimeout(casTimer);
+    casTimer = window.setTimeout(() => {
+      const a = casFor, steps = a?.cascade?.steps;
+      if (!a || !steps || a !== liveAnswer()) return;
+      if (!getState().paused) casAt += 1;
+      if (casAt < steps.length - 1) casTick();
+      else if (casPlayed) {
+        casPlayed = false;
+        const c = getState().case;
+        const first = c && a.cascade!.open.length ? ` after ${lineName(c, a.cascade!.open[a.cascade!.open.length - 1]!)} opened` : "";
+        log(steps[casAt]!.dead.length ? "warn" : "info", `Cascade${first}: ${casSummary(steps, casAt)}.`);
+      }
+      schedule();
+    }, STEP_MS);
+  };
+  const syncCascade = (a: Live | null) => {
+    clearTimeout(casTimer);
+    casFor = a?.cascade ? a : null;
+    casPlayed = false;
+    if (!casFor) return;
+    const last = casFor.cascade!.steps.length - 1;
+    casPlayed = !!a!.play && last > 0 && !calm.matches;
+    casAt = casPlayed ? 0 : last;
+    if (casPlayed) casTick();
+  };
+  function replay(): void {
+    if (!casFor || calm.matches || casFor.cascade!.steps.length < 2) return;
+    casAt = 0;
+    casTick();
+    schedule();
+  }
   const hint = h("div", "canvas-hint");
   hint.setAttribute("aria-live", "polite");
   const top = h("div", "canvas-top");   // tools on the right, chips left of them (or below)
   top.append(tools, chips);
-  wrap.append(top, hint, part);
+  wrap.append(top, hint, part, cas);   // the cascade chip has its own line, above the hint
 
   function setTool(id: Tool): void {
     tool = id;
@@ -438,6 +529,7 @@ registerDoc("canvas", (el) => {
     }
     drawGrid(s.view.grid);
     gBranch.selectAll("*").remove();
+    gBrk.selectAll("*").remove();
     gBus.selectAll("*").remove();
     gText.selectAll("*").remove();
     gOver.selectAll("*").remove();
@@ -445,6 +537,7 @@ registerDoc("canvas", (el) => {
     if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
       dots.set([], 0, false, false);
+      cas.hidden = true;
       return;
     }
     const G = geo(c);
@@ -464,8 +557,17 @@ registerDoc("canvas", (el) => {
     const fits = !!ans && ans.res.length === c.bus.length && ans.flows.length === c.lines.length;
     const live = fits && ans!.ok && !od ? ans : null;
     liveChip.hidden = !(fits && !ans!.ok);
-    const resRows = od ? od.res : live ? live.res : fresh?.res;
-    const flowRows = od ? od.flows : live ? live.flows : fresh?.flows;
+    // trip + cascade: the step on screen (the last one unless it is being played)
+    const steps = live && live === casFor ? live.cascade!.steps : null;
+    const at = steps ? Math.min(casAt, steps.length - 1) : 0;
+    const step = steps ? steps[at]! : null;
+    const now = step ?? live;                                   // res, flows, loading on screen
+    const relay = new Set(steps ? steps.slice(1, at + 1).map((x) => x.trip!) : []);   // tripped on overload
+    const going = steps && at < steps.length - 1 ? steps[at + 1]!.trip : null;         // the next to trip
+    const dark = new Set(step ? step.dead : []);
+    drawCascade(c, steps, at);
+    const resRows = od ? od.res : now ? now.res : fresh?.res;
+    const flowRows = od ? od.flows : now ? now.flows : fresh?.flows;
     const vlo = live ? c.settings.vmin : fresh?.vmin ?? 0, vhi = live ? c.settings.vmax : fresh?.vmax ?? 0;
     const base = live ? live.base : fresh?.base ?? 0;
     if (fresh && s.outage !== null) {
@@ -481,10 +583,11 @@ registerDoc("canvas", (el) => {
       const l = c.lines[k]!;
       const isSel = sel?.kind === "branch" && sel.index === k;
       const tripped = !!fresh && s.outage === k;
-      const pct = live ? live.loading[k] : null;   // live mode: % of the branch's Rate
+      const pct = now ? now.loading[k] : null;   // live mode: % of the branch's Rate
       const over = pct !== null && pct !== undefined && pct >= 100;
-      gBranch.append("path").attr("class", `branch${isSel ? " sel" : ""}${tripped ? " tripped" : ""}${over ? " over" : ""}`)
-        .attr("d", line(pts));
+      const out = isOpen(l), byRelay = relay.has(k);   // breaker opened by hand / by its overload relay
+      gBranch.append("path").attr("class", `branch${isSel ? " sel" : ""}${tripped || byRelay ? " tripped" : ""}`
+        + `${over ? " over" : ""}${out ? " open" : ""}${going === k ? " going" : ""}`).attr("d", line(pts));
       const [mid, dir] = longest(pts);
       if (l.Kind === "trafo") {
         const r = Math.max(5, Math.min(0.22 * u, 10));
@@ -494,13 +597,32 @@ registerDoc("canvas", (el) => {
             .attr("r", r);
         }
       }
-      if (tripped) {
+      if (tripped || byRelay) {
         gText.append("text").attr("class", "trip-x").attr("x", X(mid[0])).attr("y", Y(mid[1]) + 6)
           .attr("text-anchor", "middle").text("✕");
       }
-      const load = pct !== null && pct !== undefined ? ` - ${pct.toFixed(0)} % of its rating` : "";
+      const load = byRelay ? " - tripped on overload" : out ? " - breaker open"
+        : pct !== null && pct !== undefined ? ` - ${pct.toFixed(0)} % of its rating` : "";
+      const what = `${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}`;
       gBranch.append("path").attr("class", "branch hit").attr("data-hit", `branch:${k}`).attr("d", line(pts))
-        .append("title").text(`${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}${load}`);
+        .append("title").text(`${what}${load}`);
+      if (t.k >= 9 && !od) {   // a breaker at each end, clear of the bus bar
+        const px = pts.flatMap((p) => [X(p[0]), Y(p[1])]);
+        const len = px.reduce((a, _, j) => (j >= 2 && j % 2 === 0
+          ? a + Math.hypot(px[j]! - px[j - 2]!, px[j + 1]! - px[j - 1]!) : a), 0);
+        const d = Math.max(0.4 * u, 13), half = Math.max(3, Math.min(0.11 * u, 5));
+        if (len > 3 * d) {
+          for (const [bx, by] of [along(px, d), along(px, len - d)]) {
+            gBrk.append("rect").attr("class", `breaker${out || byRelay ? " open" : ""}${byRelay ? " relay" : ""}`)
+              .attr("x", bx - half).attr("y", by - half).attr("width", 2 * half).attr("height", 2 * half);
+            gBrk.append("rect").attr("class", "breaker-hit").attr("data-hit", `branch:${k}:b`)
+              .attr("x", bx - half - 4).attr("y", by - half - 4).attr("width", 2 * half + 8).attr("height", 2 * half + 8)
+              .append("title").text(byRelay ? `Breaker of ${what}: tripped by its overload relay`
+                : out ? `Breaker of ${what}: open. Click to close it.`
+                  : `Breaker of ${what}: closed. Click to open it (trip the line).`);
+          }
+        }
+      }
     });
 
     // zoomed out on a big network, only bus numbers are written; names,
@@ -510,7 +632,7 @@ registerDoc("canvas", (el) => {
       const x = G.cx[i]!, y = G.cy[i]!, w = G.w[i]!;
       const xl = X(x - w / 2), xr = X(x + w / 2), yy = Y(y);
       const res = resRows?.[i];
-      const v = res && !od?.cut.includes(i + 1) ? Number(res["V (pu)"]) : NaN;   // cut off: grey
+      const v = res && !od?.cut.includes(i + 1) && !dark.has(i + 1) ? Number(res["V (pu)"]) : NaN;   // cut off: grey
       const colour = Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
       const isSel = sel?.kind === "bus" && sel.index === i;
       gBus.append("line").attr("class", "bar-line").attr("x1", xl).attr("x2", xr)
@@ -555,7 +677,7 @@ registerDoc("canvas", (el) => {
 
     if (s.view.flows && flowRows && values) {
       G.routes.forEach((pts, k) => {
-        if (!pts || (od && k === s.outage)) return;
+        if (!pts || (od && k === s.outage) || isOpen(c.lines[k]!) || relay.has(k)) return;
         const f = flowRows[od && s.outage !== null && k > s.outage ? k - 1 : k] as Rec | undefined;
         if (!f || pts.length < 2) return;
         const [at, dir] = longest(pts);
@@ -566,7 +688,8 @@ registerDoc("canvas", (el) => {
       });
     }
 
-    dots.set(live ? dotPaths(c, G, live, X, Y, vw, vh) : [], c.lines.length, !values, s.paused);
+    dots.set(live && now ? dotPaths(c, G, { flows: now.flows, loading: now.loading, base: live.base }, X, Y, vw, vh) : [],
+      c.lines.length, !values, s.paused);
 
     if (rubber) {
       gOver.append("line").attr("class", "rubber").attr("x1", rubber.x0).attr("y1", rubber.y0)
@@ -577,7 +700,27 @@ registerDoc("canvas", (el) => {
   /** The branches on screen that carry power, as pixel polylines in the
    *  direction of the flow (P_ij > 0: From -> To). Speed follows |P| as a
    *  share of the branch's Rate, or of the largest flow where it has none. */
-  function dotPaths(c: CaseData, G: Geo, ans: Live, X: (x: number) => number,
+  /** The cascade chip: what is open, what trips next, how it ended. */
+  function drawCascade(c: CaseData, steps: CascadeStep[] | null, at: number): void {
+    cas.hidden = !steps;
+    if (!steps) return;
+    const last = steps.length - 1, st = steps[at]!, open = casFor!.cascade!.open;
+    const opened = `${plural(open.length, "breaker")} open (${open.slice(0, 3).map((k) => lineName(c, k)).join(", ")}`
+      + `${open.length > 3 ? ", ..." : ""})`;
+    let text: string;
+    if (at < last) {
+      const nx = steps[at + 1]!;
+      const head = at === 0 ? opened : `Cascade, trip ${at} of ${last}: ${lineName(c, st.trip!)} out`;
+      text = `${head} · next: ${lineName(c, nx.trip!)} at ${nx.trip_pct!.toFixed(0)} % of its rating`;
+    } else if (last > 0) text = `Cascade over: ${casSummary(steps, at)}`;
+    else text = `${opened} · ${casSummary(steps, at) || "nothing above its rating"}`;
+    casText.textContent = cas.title = text;
+    cas.classList.toggle("bad", st.dead.length > 0);
+    casReplay.hidden = last === 0 || at < last || calm.matches;
+    cas.classList.toggle("up", !part.hidden);
+  }
+
+  function dotPaths(c: CaseData, G: Geo, ans: Pick<Live, "flows" | "loading" | "base">, X: (x: number) => number,
     Y: (y: number) => number, vw: number, vh: number): DotPath[] {
     const { flows, base } = ans;
     const out: DotPath[] = [];
@@ -685,6 +828,11 @@ registerDoc("canvas", (el) => {
     const c = getState().case;
     if (!c) return;
     const hit = hitOf(e.target);
+    if (hit?.breaker && tool === "select") {   // open or close the breaker; the line is selected too
+      toggleBreaker(c, hit.i, { selection: { kind: "branch", index: hit.i } });
+      lastClick = { key: "", t: 0 };
+      return;
+    }
     const onBus = hit && hit.kind !== "branch";
     if (tool === "bus" && !hit) {
       const [ux, uy] = toUnits(e);
@@ -812,7 +960,7 @@ registerDoc("canvas", (el) => {
     laying = !ownXY(c);
     const sig = sigOf(c);
     try {
-      const v = await post<{ problems: string[] }>("/api/validate", c);
+      const v = await post<{ problems: string[] }>("/api/validate?open_ok=true", c);
       if (my !== token) return;
       if (v.problems.length) showWarn(v.problems);
       else {
@@ -852,6 +1000,7 @@ registerDoc("canvas", (el) => {
     schedule();
   };
   subscribe(onState);
-  onLive(schedule);
+  onLive((a) => { syncCascade(a); schedule(); });
+  syncCascade(liveAnswer());
   onState(getState());
 });
