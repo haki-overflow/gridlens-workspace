@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isStale, liveShown, slideBus, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
+import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -277,6 +277,18 @@ function linePanel(c: CaseData, i: number, s: State): HTMLElement {
     row("Kind", selectInput(["line", "trafo"], l.Kind === "trafo" ? "trafo" : "line",
       (v) => editLine(cur(c), i, { Kind: v }))));
   box.append(g);
+  // the breaker: open = the line is out of service; in live mode the overload relays then act
+  const steps = s.live ? liveAnswer()?.cascade?.steps : undefined;
+  const hit = steps?.find((x) => x.trip === i);
+  const [gb, bb] = group("Breaker");
+  bb.append(row("State", Object.assign(h("input"), { readOnly: true,
+    value: isOpen(l) ? "open" : hit ? `tripped on overload (${hit.trip_pct!.toFixed(0)} %)` : "closed" })));
+  const brk = actionBtn(isOpen(l) ? "Close breaker" : "Open breaker (trip)", () => toggleBreaker(cur(c), i));
+  brk.dataset.testid = "breaker";
+  const bacts = h("div", "pacts");
+  bacts.append(brk);
+  bb.append(bacts);
+  box.append(gb);
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete line ${l.From}-${l.To}`, () => delLine(cur(c), i), true));
   box.append(acts, addActs(c));
