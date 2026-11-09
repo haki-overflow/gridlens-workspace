@@ -13,6 +13,11 @@
    one overloaded branch glows); Pause and Live toggles; on case118 a load
    slider reaches the diagram within 100 ms per step and a whole drag is one
    undo step.
+5. Trip + cascade: on case30 a click on a breaker opens the line and the
+   overload relays act one after the other on the diagram (Pause holds them),
+   ending with dark buses and lost load; Replay; Close all breakers and Undo;
+   the breaker button in Properties; with reduced motion the end state is
+   there at once.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -249,6 +254,76 @@ def live(b, bad):
     ctx.close()
 
 
+CHIP = "[data-testid=cascade]"
+BRK = '[data-hit="branch:27:b"]'   # a breaker of line 10-22 on case30
+
+
+def cascade(b, bad, calm=False):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768},
+                        reduced_motion="reduce" if calm else "no-preference")
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.wait_for_selector(BRK)
+    count = lambda sel: pg.locator(sel).count()
+    with_breaker = pg.evaluate("new Set([...document.querySelectorAll('.breaker-hit')].map(e => e.dataset.hit)).size")
+    need(with_breaker == 41 and not count(".breaker.open") and pg.locator(CHIP).is_hidden(),
+         "Cascade: every branch has a closed breaker, no chip yet", bad)
+    pg.locator(BRK).first.click()
+    if calm:
+        pg.wait_for_selector(f"{CHIP}:has-text('Cascade over')")
+        need(count(".branch.tripped") == 5 and not count(".branch.going")
+             and pg.locator("[data-testid=cascade-replay]").is_hidden(),
+             "Reduced motion: the end of the cascade at once, nothing to replay", bad)
+        ctx.close()
+        return
+    pg.wait_for_selector(".branch.going")
+    need(count(".branch.open") == 1 and count(".branch.tripped") == 0 and "next:" in pg.inner_text(CHIP),
+         "Trip: the line is open, the next branch to trip blinks", bad)
+    pg.click("[data-testid=pause]")
+    pg.wait_for_timeout(300)
+    held = count(".branch.tripped")
+    pg.wait_for_timeout(2500)
+    need(count(".branch.tripped") == held, "Pause: the cascade waits", bad)
+    pg.click("[data-testid=pause]")
+    pg.wait_for_selector(f"{CHIP}:has-text('Cascade over')", timeout=15000)
+    text = pg.inner_text(CHIP)
+    need("5 branches tripped on overload" in text and "4 buses dark" in text and "41.9 MW of load lost" in text,
+         f"Cascade over: {text.splitlines()[0]}", bad)
+    need(count(".branch.tripped") == 5 and count(".breaker.open.relay") >= 5
+         and count(".breaker.open") > count(".breaker.open.relay"),
+         "Cascade: 5 branches out with red open breakers, the clicked one grey", bad)
+    need(state(pg, "case.lines").count(None) == 0 and
+         sum(1 for l in state(pg, "case.lines") if l.get("InService") == 0) == 1,
+         "Cascade: only the clicked breaker is in the case, relay trips are not", bad)
+    need("Cascade after line 10-22 opened" in pg.inner_text(".ws-centre"), "Cascade: the outcome is in Messages", bad)
+    pg.click("[data-testid=cascade-replay]")
+    pg.wait_for_selector(".branch.going")
+    need(count(".branch.tripped") < 5, "Replay: starts again from the first trip", bad)
+    pg.wait_for_selector(f"{CHIP}:has-text('Cascade over')", timeout=15000)
+    pg.click("[data-testid=cascade-close]")
+    pg.wait_for_selector(CHIP, state="hidden")
+    need(not count(".breaker.open") and not count(".branch.tripped"), "Close all breakers: the grid is whole again", bad)
+    pg.click("[data-testid=undo]")
+    pg.wait_for_selector(f"{CHIP}:has-text('Cascade over')")
+    need(count(".branch.tripped") == 5 and not count(".branch.going"), "Undo: the open breaker is back, shown at once", bad)
+    pg.click("[data-testid=undo]")
+    pg.wait_for_selector(CHIP, state="hidden")
+    pg.select_option(".pedit select", "branch:27")
+    pg.click("[data-testid=breaker]")
+    pg.wait_for_selector(f"{CHIP}:has-text('Cascade over')", timeout=15000)
+    need(pg.locator(".ws-props input[readonly]").last.input_value() == "open", "Properties: the breaker button trips the line", bad)
+    pg.select_option(".pedit select", "branch:28")
+    pg.wait_for_timeout(200)
+    need("tripped on overload" in pg.locator(".ws-props input[readonly]").last.input_value(),
+         "Properties: a branch tripped by its relay says so", bad)
+    need(not scrolls(pg), "Cascade: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -257,6 +332,8 @@ def main() -> int:
         draw(b, bad)
         textbook(b, bad)
         live(b, bad)
+        cascade(b, bad)
+        cascade(b, bad, calm=True)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
