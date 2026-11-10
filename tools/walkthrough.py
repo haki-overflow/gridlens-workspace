@@ -18,6 +18,11 @@
    ending with dark buses and lost load; Replay; Close all breakers and Undo;
    the breaker button in Properties; with reduced motion the end state is
    there at once.
+6. The 24 h day: on case30 Day opens the bar under the diagram at 19:00 (the
+   case as entered, with its overload marked in red on the chart); the Solar
+   tool puts panels on a bus; at 12:00 the load is lighter and the solar feeds
+   in; Play runs the clock and Pause holds it; a Day profile cell changes the
+   load of that hour (one undo step); Day off returns to the case as entered.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -324,6 +329,78 @@ def cascade(b, bad, calm=False):
     ctx.close()
 
 
+def day(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.wait_for_function(INK)
+    text = lambda name: pg.inner_text(f"[data-testid={name}]").replace("\n", " ")
+    hour = lambda h: pg.evaluate("""h => { const e = document.querySelector('[data-testid=hour]'); e.value = h;
+                                          e.dispatchEvent(new Event('input', {bubbles: true})); }""", h)
+    read = lambda label: float(text("day-read").split(label)[1].split("MW")[0])
+    need(pg.is_hidden("[data-testid=day-bar]"), "Day: no bar until Day is pressed", bad)
+    pg.click("[data-testid=day]")
+    pg.wait_for_selector(".day-load")           # the day summary has arrived
+    pg.wait_for_function("document.querySelector('[data-testid=day-read]').innerText.includes('189.2')")
+    need(text("day-clock") == "19:00" and read("Solar") == 0 and "1 branch above the rating" in text("day-note"),
+         f"Day on: 19:00 is the case as entered ({text('day-read')}; {text('day-note')})", bad)
+    need(pg.locator(".day-mark.bad").count() > 0 and pg.locator(".branch.over").count() == 1,
+         "Day: the evening overload is marked on the chart and glows on the diagram", bad)
+    peak_loss = read("Losses")
+
+    pg.keyboard.press("s")                       # the Solar tool, on bus 8
+    pg.locator('[data-hit="bus:7"]').click()
+    pg.keyboard.press("Escape")
+    need(state(pg, "case.bus[7].Solar") == 0.2 and pg.locator('[data-hit="solar:7"]').count() == 1,
+         "Solar tool: panels at bus 8 (0.2 pu)", bad)
+    need(pg.locator(".sym.solar.night").count() > 0, "Solar: dimmed at 19:00, the sun is down", bad)
+    hour(12)
+    pg.wait_for_function("document.querySelector('[data-testid=day-read]').innerText.includes('20.0')")
+    need(text("day-clock") == "12:00" and read("Solar") == 20.0 and abs(read("Load") - 189.2 * 0.90) < 0.06
+         and read("Losses") < peak_loss and pg.locator(".sym.solar.night").count() == 0,
+         f"12:00: load at 90 %, solar 20 MW, lower losses ({text('day-read')})", bad)
+    pg.wait_for_selector(".day-solar")           # the day is asked again a moment after the edit
+    need("at 12:00" in pg.inner_text(".ws-status"),
+         "12:00: the chart has the solar curve, the status bar says the hour", bad)
+
+    pg.click("[data-testid=day-play]")
+    pg.wait_for_timeout(1300)
+    moved = text("day-clock")
+    pg.click("[data-testid=pause]")
+    pg.wait_for_timeout(300)
+    held = text("day-clock")
+    pg.wait_for_timeout(700)
+    need(moved > "12:30" and text("day-clock") == held, f"Play runs the clock ({moved}), Pause holds it ({held})", bad)
+    pg.click("[data-testid=pause]")
+    pg.click("[data-testid=day-play]")
+
+    hour(12)
+    pg.get_by_text("Data tables", exact=True).click()
+    pg.get_by_text("Day profile", exact=True).click()
+    cell = pg.locator('[data-t="day"][data-r="12"][data-c="Load %"]')
+    need(cell.input_value() == "90", "Day profile: 12:00 is 90 % of the load", bad)
+    cell.fill("50")
+    cell.press("Tab")
+    need(state(pg, "case.day.load[12]") == 0.5, "Day profile: the cell is in the case", bad)
+    pg.get_by_text("Diagram", exact=True).click()
+    pg.wait_for_function("document.querySelector('[data-testid=day-read]').innerText.includes('94.6')")
+    print("ok Day profile: load at 12:00 is now 94.6 MW on the diagram")
+    pg.click("[data-testid=undo]")
+    need(state(pg, "case.day") is None, "Undo: the day profile edit is one step", bad)
+    pg.wait_for_function("document.querySelector('[data-testid=day-read]').innerText.includes('170.3')")
+
+    pg.click("[data-testid=day]")
+    pg.wait_for_function("document.querySelectorAll('.branch.over').length === 1")
+    need(pg.is_hidden("[data-testid=day-bar]") and state(pg, "hour") is None,
+         "Day off: the bar is gone, the diagram is the case as entered again", bad)
+    need(not scrolls(pg), "Day: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -334,6 +411,7 @@ def main() -> int:
         live(b, bad)
         cascade(b, bad)
         cascade(b, bad, calm=True)
+        day(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
