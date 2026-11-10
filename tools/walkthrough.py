@@ -28,6 +28,9 @@
    comes inside the band and the diagram draws the arrow and the tap; the
    Capacitor tool puts a switched bank on bus 26, which steps itself in; Undo
    takes both back; Run holds them where live mode left them.
+8. Excel: File > Save as Excel on case30 and File > Excel template download
+   workbooks; opening the template gives the 5-bus demo, opening the saved
+   one gives case30 back, solved live.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -454,6 +457,35 @@ def controls(b, bad):
     ctx.close()
 
 
+def excel(b, bad):
+    import tempfile
+    ctx = b.new_context(viewport={"width": 1366, "height": 768}, accept_downloads=True)
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    with tempfile.TemporaryDirectory() as tmp:
+        saved = []
+        for item in ("Save as Excel (.xlsx)", "Excel template (.xlsx)"):
+            pg.get_by_role("button", name="File").click()
+            with pg.expect_download() as d:
+                pg.get_by_role("menuitem", name=item).click()
+            saved.append(os.path.join(tmp, d.value.suggested_filename))
+            d.value.save_as(saved[-1])
+        need([os.path.basename(f) for f in saved] == ["case30.xlsx", "gridlens-template.xlsx"],
+             "Excel: Save as Excel and the template download", bad)
+        pg.set_input_files("input[type=file]", saved[1])
+        pg.wait_for_function("document.querySelectorAll('.bus-label').length === 5", timeout=30000)
+        print("ok Excel: the template opens as the 5-bus demo")
+        pg.set_input_files("input[type=file]", saved[0])
+        pg.wait_for_function("document.querySelectorAll('.bus-label').length === 30", timeout=30000)
+        pg.wait_for_selector(LIVE, timeout=30000)
+        need(state(pg, "case.name") == "case30", "Excel: case30 comes back from its workbook, solved live", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -466,6 +498,7 @@ def main() -> int:
         cascade(b, bad, calm=True)
         day(b, bad)
         controls(b, bad)
+        excel(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
