@@ -50,6 +50,8 @@ jobs.py        background jobs (v2.8): start(kind, work) runs work(progress) on
 model.py       element model (v2.4): Case with bus / branch / gen / load / shunt
                tables and stable ids; from_tables / to_tables (v1 per-unit
                tables), results (keyed by id), to_dict / from_dict
+excel.py       Excel case template (v3.6): template (write a case, or the 5-bus
+               demo, as .xlsx: Settings / Buses / Branches / Read me), read
 formats.py     case file readers: MATPOWER .m (read_matpower_model -> model.Case,
                read_matpower -> v1 tables via model.to_tables), IEEE common data
                format, CSV templates -> GridLens case (per unit, bus rows, file
@@ -219,4 +221,8 @@ LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Ser
 
 ## v3.6: validation report
 - `tools/validation_report.py`: `measure(case)` solves each case in reference_pf.json as the app does (taps and shunts on, NR to 1e-10, DC, `solve_case` for generators) and gives the largest |V|, angle, DC angle, generator P and Q differences from MATPOWER plus size, iterations and solve time (fastest of five). Exits non-zero outside the tolerances of tests/test_reference.py; `--write` writes docs/VALIDATION.md (README links it). Run it again after any solver change and commit the new report. Measured in v3.6: |V| 2.4e-12 pu, angle 1.4e-10 deg, P 4.6e-9 MW, Q 6.3e-9 MVAr worst: the rounding of the stored reference.
+
+## Excel case template (v3.6, same branch)
+- `excel.py` (openpyxl): `template(case)` writes Settings (Name, Base MVA, Units pu / actual with a drop-down, Frequency), Buses, Branches (header comments give meaning and unit for the case's units; Type and Kind drop-downs) and Read me (every column). The basic columns are always there; Va, Solar, Bank, x, y, Ctrl, Vref, Shift only when the case has them; any other column is kept at the end. Branch From / To / Ctrl are written as bus numbers (Num; rows when Num is missing or repeated). `read(bytes)` gives formats.read_case's dict plus settings {units, freq}: empty rows skipped, numeric columns as numbers (a word in one is left for prep_case to name), Type tidied (pv -> PV); plain ValueErrors for a missing sheet or required column (Type; From, To, R, X), a branch to an unknown bus, repeated bus numbers, bad Units, not an .xlsx.
+- API: `GET /api/template.xlsx` (the demo), `POST /api/export.xlsx` (a Case), `/api/import` with filename *.xlsx and `data` (base64). Web: File > Save as Excel (.xlsx), File > Excel template (.xlsx); the file picker takes .xlsx (`importCaseFiles` sends it base64). `tests/test_excel.py`; walkthrough part 8.
 

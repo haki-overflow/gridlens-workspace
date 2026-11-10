@@ -6,6 +6,7 @@ A Python tool that solves an N-bus power system and turns the results into somet
 
 ## Features
 
+- **Excel in and out:** File > Excel template gives a workbook (Settings, Buses, Branches, Read me) to fill in; File > Open reads it back, and File > Save as Excel writes any case the same way.
 - Three load flow methods: Newton-Raphson, Fast Decoupled (XB), Gauss-Seidel.
 - **Any network** (v1.6): start a blank case and draw it or fill in the tables, in per unit or in actual units (MW, MVAr, kV, Ω, µS); import MATPOWER `.m`, IEEE common data format and CSV files. The 5-bus demo and IEEE 14-bus are examples in the File menu.
 - N-1 contingency sweep: each line removed in turn, case re-solved, ranked worst-first. An outage that cuts buses off from every Slack solves the rest and reports the load lost (v2.5).

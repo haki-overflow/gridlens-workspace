@@ -1,4 +1,4 @@
-# Notes for the next session (v3.6 DONE: validation report; next is roadmap item 4 -> FABLE 5.2)
+# Notes for the next session (v3.6: validation report, CI, Excel template; next is roadmap item 4 -> FABLE 5.2)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -19,13 +19,17 @@ it respond live. The user is new to power systems: keep each feature simple and 
 - Validation report (roadmap "alongside, early"): docs/VALIDATION.md made by
   tools/validation_report.py, GridLens vs MATPOWER on case9 ... case118, all to round-off.
   Not done: pandapower comparison (would need pandapower as a dev tool: ask first).
-- Opus items still open: Excel input template (user: "for now excel"), installer packaging.
+- Opus items still open: installer packaging (Windows installer, local Python server).
 - CI's first runs (on v3.5) were red: "/" crashed with no web/dist (starlette checks the static
   dir; fixed in api/server.py `_Web.check_config`) and the golden snapshot was bit-exact (CI's CPU
   rounds one Gauss-Seidel value one bit apart; floats now match within 1e-12 relative,
   `ROUND_OFF` in tests/test_golden_api.py). Both fixed on v3.6; v3.5 stays red (never push to an
   older branch).
-- Excel template needs openpyxl (pandas reads .xlsx through it): a new dependency, ASK the user.
+- Excel template DONE (user OK for openpyxl, 2026-11-10; committed on v3.6, no new branch): File >
+  Excel template / Save as Excel / Open .xlsx. Details: AGENTS.md "Excel case template".
+  Left out (offer, do not build unasked): the Day profile and solar curves as a sheet, results
+  (bus voltages, flows, N-1 table) as extra sheets in the export, actual-unit header comments in
+  the downloaded demo (it is per unit).
 
 ## DONE in v3.5 (Opus 5.5, 2026-11-10), branch v3.5 pushed
 - CI on GitHub Actions (roadmap "alongside, early"): python tests + web build on every push, badge
