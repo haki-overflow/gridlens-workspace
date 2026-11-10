@@ -49,6 +49,11 @@
    fresh; Results opens Power quality > Harmonics with the table, the spectrum
    and the frequency scan; Data tables > Converters has the row; Clear, and
    Delete takes the converter but leaves the load.
+12. DC link: on case30 the DC link tool, dragged from bus 2 to bus 30, adds a
+   10 MW classic (LCC) link: the diagram labels it, Properties show 10 MW
+   taken, 9.95 delivered, the MVAr both ends draw, the firing angle and taps;
+   bus 30's voltage moves; VSC draws no MVAr; the breaker switches it off;
+   Run lists it under Solve > Results; Data tables > Branches has the row.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -696,6 +701,61 @@ def harm(b, bad):
     ctx.close()
 
 
+def dclink(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    label = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    read = lambda t: pg.locator(f"[data-testid={t}]").input_value()
+    before = label(29)
+    pg.keyboard.press("k")
+    a, c = centre(pg, '[data-hit="bus:1"]'), centre(pg, '[data-hit="bus:29"]')
+    pg.mouse.move(*a)
+    pg.mouse.down()
+    pg.mouse.move(*c, steps=8)
+    pg.mouse.up()
+    pg.wait_for_selector(".dc-label")
+    pg.wait_for_function("document.querySelector('[data-testid=dc-from]')?.value === '10.00'")
+    text = pg.locator(".dc-label").text_content()
+    need(state(pg, "case.lines[41].Kind") == "dc" and text == "DC 10.0 MW" and pg.locator(".dc-sym").count() == 2
+         and read("dc-to") == "9.95" and read("dc-qf") == "4.04" and read("dc-qt") == "4.47"
+         and read("dc-alpha") == "15.0" and read("dc-state") == "as set",
+         f"DC link 2-30: {text}, delivers {read('dc-to')} MW, draws {read('dc-qf')} / {read('dc-qt')} MVAr, "
+         f"taps {read('dc-taps')}", bad)
+    need(before == "30  0.968" and label(29) == "30  0.972", f"Bus 30: {before} -> {label(29)}", bad)
+    pg.select_option("[data-testid=dc-tech]", "VSC")
+    pg.wait_for_function("document.querySelector('[data-testid=dc-qf]')?.value === '0.00'")
+    need(read("dc-to") == "9.75" and pg.locator("[data-testid=dc-alpha]").count() == 0,
+         f"VSC: no MVAr drawn, {read('dc-to')} MW delivered", bad)
+    pg.select_option("[data-testid=dc-tech]", "LCC")
+    pg.wait_for_function("document.querySelector('[data-testid=dc-qf]')?.value === '4.04'")
+    pg.click("[data-testid=breaker]")
+    pg.wait_for_function("document.querySelectorAll('.dc-label').length === 0")
+    need(label(29) == "30  0.968" and pg.locator("[data-testid=cascade]:not([hidden])").count() == 1,
+         "Breaker open: the link is off, bus 30 is back at " + label(29), bad)
+    pg.click("[data-testid=breaker]")
+    pg.wait_for_selector(".dc-label")
+    pg.get_by_text("Run", exact=True).first.click()
+    pg.wait_for_selector(SOLVED, timeout=30000)
+    pg.locator(".flow-list > *", has_text="Solve").first.click()
+    pg.wait_for_selector("text=DC links")
+    body = pg.locator(".ws-centre").inner_text().lower()
+    need("dc links" in body and "delivers the set power" in body and "2-30" in body, "Solve > Results lists the DC link", bad)
+    pg.locator(".flow-list > *", has_text="Network").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Data tables").first.click()
+    pg.locator(".subtabs button", has_text="Branches").click()
+    pg.wait_for_selector('[data-t="line"][data-r="41"][data-c="Pdc"]')
+    need(pg.locator('[data-t="line"][data-r="41"][data-c="Pdc"]').input_value() in ("0.1", "0.1000"),
+         "Data tables: Branches has the link's power", bad)
+    need(not scrolls(pg), "DC link: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -712,6 +772,7 @@ def main() -> int:
         short(b, bad)
         motor(b, bad)
         harm(b, bad)
+        dclink(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
