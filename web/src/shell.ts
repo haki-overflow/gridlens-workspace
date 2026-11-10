@@ -1,6 +1,6 @@
 // Workspace shell: layout, splitters, tabs, toolbar, title/status.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { VIEWS, clock, toggleDay, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, liveShown, loadPreset, navigate, onJob, onLive, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
+import { VIEWS, clock, toggleDay, canRedo, canUndo, currentJob, excelTemplate, exportExcel, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, liveShown, loadPreset, navigate, onJob, onLive, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
 import { openWizard } from "./documents";
 import { mountOutput, paintProps } from "./panels";
 import { ICON, editingText, h } from "./ui";
@@ -288,7 +288,7 @@ export function casePicker(): HTMLInputElement {
   const file = h("input");
   file.type = "file";
   file.multiple = true;
-  file.accept = ".json,.m,.cdf,.txt,.csv";
+  file.accept = ".json,.m,.cdf,.txt,.csv,.xlsx";
   file.hidden = true;
   file.addEventListener("change", async () => {
     const files = [...(file.files ?? [])];
@@ -322,6 +322,8 @@ export function mountToolbar(bar: HTMLElement): void {
     ["Open or import a file...", () => file.click()],
     ["Enter textbook data (MVA, kV, ohm)...", () => void openWizard()],
     ["Save project (.gridlens.json)", exportProject, !getState().case],
+    ["Save as Excel (.xlsx)", () => void exportExcel().catch((e) => report(e, "Excel export")), !getState().case],
+    ["Excel template (.xlsx)", () => void excelTemplate().catch((e) => report(e, "Excel template"))],
     ["Download results (.zip)", () => navigate("report"), !getState().results],
     ["Examples", null],
     ...examples.map((n): MenuItem => [n, () => void loadPreset(n)]),

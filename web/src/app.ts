@@ -693,6 +693,40 @@ export function exportProject(): void {
   log("info", `Exported ${name}.`);
 }
 
+/** Save a file the server makes (GET without a body, POST with one). */
+async function saveFrom(path: string, name: string, body?: unknown): Promise<void> {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    const d = (await r.json().catch(() => ({}))) as { problems?: string[] };
+    throw new ApiError(r.status, d.problems ?? [`${path} answered ${r.status}`]);
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  log("info", `Saved ${name}.`);
+}
+
+/** The Excel case template (the 5-bus demo as an example), to fill in and open. */
+export const excelTemplate = () => saveFrom("/api/template.xlsx", "gridlens-template.xlsx");
+
+/** The case as an Excel workbook (the template's sheets), to edit in Excel and open again. */
+export function exportExcel(): Promise<void> {
+  const c = state.case;
+  if (!c) return Promise.resolve();
+  return saveFrom("/api/export.xlsx", `${c.name.replace(/[^\w-]+/g, "_")}.xlsx`, c);
+}
+
+/** File bytes as base64 (the API takes binary files that way). */
+async function base64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
 export async function importProject(file: File): Promise<void> {
   const data = JSON.parse(await file.text()) as Partial<ProjectFile>;
   const c = data.case;
@@ -718,14 +752,16 @@ interface Imported { name: string; bus: Rec[]; lines: Rec[]; settings: Partial<S
   notes: string[]; problems: string[] }
 
 /** Open any case file: a .gridlens.json project, a MATPOWER .m file, an IEEE
- *  common data format file, or the CSV templates (bus and line CSV together). */
+ *  common data format file, the Excel template (.xlsx) or the CSV templates
+ *  (bus and line CSV together). */
 export async function importCaseFiles(files: File[]): Promise<void> {
   const json = files.find((f) => /\.json$/i.test(f.name));
   if (json) return importProject(json);
   const first = files[0];
   if (!first) return;
-  const texts = await Promise.all(files.map((f) => f.text()));
-  let body: Rec = { filename: first.name, text: texts[0] };
+  const xlsx = files.find((f) => /\.xlsx$/i.test(f.name));
+  const texts = xlsx ? [] : await Promise.all(files.map((f) => f.text()));
+  let body: Rec = xlsx ? { filename: xlsx.name, data: await base64(xlsx) } : { filename: first.name, text: texts[0] };
   if (/\.csv$/i.test(first.name)) {
     const isLines = (t: string) => /(^|,)\s*From\s*,/i.test(t.split(/\r?\n/)[0] ?? "");
     const lines = texts.find(isLines), bus = texts.find((t) => !isLines(t));
