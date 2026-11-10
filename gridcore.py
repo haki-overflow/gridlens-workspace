@@ -10,6 +10,7 @@ itself lives in solver.py, studies.py, n1.py and qlimits.py.
 import numpy as np
 import pandas as pd
 
+import controls
 import model
 import n1 as fastn1
 from solver import islands as _islands
@@ -105,6 +106,15 @@ def prep_case(bus_df, lines_df, cfg, open_ok=False):
                          "is off; shift = 0 was used. Turn it on to include them.")
         l["Shift"] = 0.0
 
+    for c, on, what, name in (("Ctrl", cfg["taps"], lines_df, "Tap changers (Ctrl)"),
+                              ("Bank", cfg["shunts"], bus_df, "Switched banks (Bank)")):
+        if not on and c in what and pd.to_numeric(what[c], errors="coerce").fillna(0).abs() \
+                .max() > 0:
+            notes.append(f"{name} exist in the data but '"
+                         + ("Transformer taps" if c == "Ctrl" else "Shunt elements")
+                         + "' is off, so they do not act. Turn it on to include them.")
+            (l if c == "Ctrl" else b)[c] = 0.0
+
     n = len(b)
     for c in ("From", "To"):
         frac = l[c].to_numpy(dtype=float)
@@ -165,6 +175,8 @@ def prep_case(bus_df, lines_df, cfg, open_ok=False):
     if not len(l):
         probs.append("There are no lines: add at least one line between two "
                      "buses.")
+    if not probs:
+        probs = controls.check(b, l)
     return b, l, probs, notes
 
 
