@@ -20,7 +20,8 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 BUS = ["Num", "Name", "Type", "kV", "V", "Va", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
        "Solar", "Bank", "Motor", "Starter", "Conv", "Pulse", "x", "y"]
-BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"]
+BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind",
+          "Pdc", "Tech", "DcLoss", "Qf", "Qt"]
 NEED_BUS, NEED_BRANCH = ("Type",), ("From", "To", "R", "X")
 # always in the sheets; the others (Solar, Bank, Motor, Starter, Conv, Pulse, x,
 # y, Ctrl, Vref, Shift) only when used
@@ -61,7 +62,12 @@ HELP = {
     "Shift": ("Phase shift", "deg", "deg"),
     "Rate": ("Rating, 0 = none", "MVA", "MVA"),
     "InService": ("1 = in service, 0 = breaker open", "", ""),
-    "Kind": ("line or trafo (drawing only)", "", ""),
+    "Kind": ("line, trafo or dc (a DC link: no R, X, B; give it Pdc)", "", ""),
+    "Pdc": ("DC link: power taken at From and carried to To (negative: the other way)", "pu", "MW"),
+    "Tech": ("DC link: LCC (classic, draws reactive power) or VSC", "", ""),
+    "DcLoss": ("DC link: line loss at rated current, % of its rating (Rate)", "%", "%"),
+    "Qf": ("VSC link: reactive power fed into the From bus", "pu", "MVAr"),
+    "Qt": ("VSC link: reactive power fed into the To bus", "pu", "MVAr"),
 }
 HEAD = Font(bold=True)
 FILL = PatternFill("solid", fgColor="DDE6F0")
@@ -145,7 +151,9 @@ def template(case=None):
     cols = keep(lines, BRANCH)
     wb_br = _sheet(wb, "Branches", cols, lines.to_dict("records"), units)
     if "Kind" in cols:
-        _choice(wb_br, wb_br.cell(1, cols.index("Kind") + 1).column_letter, ["line", "trafo"])
+        _choice(wb_br, wb_br.cell(1, cols.index("Kind") + 1).column_letter, ["line", "trafo", "dc"])
+    if "Tech" in cols:
+        _choice(wb_br, wb_br.cell(1, cols.index("Tech") + 1).column_letter, ["LCC", "VSC"])
     rm = wb.create_sheet("Read me")
     rm.append(["GridLens case template. Fill Buses and Branches (one row each), set the units in "
                "Settings, then File > Open in GridLens. Columns you do not need can be deleted; "

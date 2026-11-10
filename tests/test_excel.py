@@ -146,3 +146,15 @@ def test_converter_columns_survive_the_trip():
     assert head.index("Conv") + 1 == head.index("Pulse") and "Motor" not in head
     back = excel.read(raw)["bus"]
     assert back["Conv"].tolist() == [0.0, 0.1, 0.0, 0.0, 0.0] and back["Pulse"].iloc[1] == 12
+
+
+def test_dc_link_columns_survive_the_trip():
+    bus, lines = gridcore.CASES["5-bus (demo)"]
+    link = {"From": 2, "To": 5, "R": 0, "X": 0, "B": 0, "Kind": "dc", "Pdc": 0.1, "Tech": "VSC", "Rate": 20}
+    lines = pd.concat([lines, pd.DataFrame([link])], ignore_index=True)
+    raw = excel.template({"name": "c", "bus": bus.to_dict("records"),
+                          "lines": lines.to_dict("records"), "settings": CFG})
+    back = excel.read(raw)["lines"]
+    last = back.iloc[-1]
+    assert last["Kind"] == "dc" and last["Tech"] == "VSC" and last["Pdc"] == 0.1 and last["Rate"] == 20
+    assert not np.array_equal(volts(bus, back)[0], volts(*gridcore.CASES["5-bus (demo)"])[0])
