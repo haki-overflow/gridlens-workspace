@@ -188,8 +188,9 @@ export const VIEWS: ViewDef[] = [
     subs: [{ id: "iec", label: "IEC 60909", doc: "short-circuit" },
       { id: "quick", label: "Classical (3-phase)", doc: "fault-levels" },
       { id: "detailed", label: "Detailed (SLG, LL, DLG)", doc: "faults" }] },
-  { id: "quality", label: "Power quality", hint: "Harmonics from converter loads", needsRun: false,
-    subs: [{ id: "harmonics", label: "Harmonics", doc: "harmonics" }] },
+  { id: "quality", label: "Power quality", hint: "Harmonics, supply interruptions", needsRun: false,
+    subs: [{ id: "harmonics", label: "Harmonics", doc: "harmonics" },
+      { id: "reliability", label: "Reliability of supply", doc: "reliability" }] },
   { id: "working", label: "Show working", hint: "The maths, step by step", needsRun: true,
     subs: [{ id: "ybus", label: "Admittance matrix (Ybus)", doc: "ybus" },
       { id: "iterations", label: "Iterations", doc: "iterations" },
@@ -413,10 +414,11 @@ export function caseSig(c: CaseData | null): string | null {
   // solves the case as entered. The short-circuit data (Sk, Sr, Xd, K0, Vector)
   // only count for a fault (faultSig), the motors (Motor, Starter) for a motor
   // start (motorSig), the converters (Conv, Pulse) for the harmonics: no load
-  // flow uses them
+  // flow uses them. The reliability data (Ups, Fail, Repair) and a cable's
+  // type and length (Cable, Km: its R, X, B are what count) neither
   return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, Sk: _k, Sr: _r, Xd: _d, K0: _z, Motor: _m,
-    Starter: _t, Conv: _c, Pulse: _p, ...b }) => b),
-    c.lines.map(({ K0: _z, Vector: _v, ...l }) => l), c.settings]) : null;
+    Starter: _t, Conv: _c, Pulse: _p, Ups: _u, ...b }) => b),
+    c.lines.map(({ K0: _z, Vector: _v, Cable: _c, Km: _km, Fail: _f, Repair: _rp, ...l }) => l), c.settings]) : null;
 }
 
 /** What the day summary depends on: the case, its solar and its day curves. */
@@ -1233,6 +1235,37 @@ export const isDc = (l: Rec | undefined) => String(l?.Kind ?? "").toLowerCase() 
 /** A new DC link (dclink.py): 0.1 pu from From to To, rated twice that, classic (LCC). */
 export const newDc = (c: CaseData): Rec => ({ R: 0, X: 0, B: 0, Tap: 1, Kind: "dc", Tech: "LCC", DcLoss: 1,
   Pdc: c.settings.units === "actual" ? 0.1 * c.settings.base : 0.1, Rate: 0.2 * c.settings.base });
+// ---- cables (cables.py): a library type and a length give R, X, B and Rate
+export type CableType = { name: string; kv: number; r: number; x: number; c: number; amps: number };
+let cableList: Promise<CableType[]> | null = null;
+/** The cable library (GET /api/cables), asked once. */
+export function cableTypes(): Promise<CableType[]> {
+  cableList ??= get<{ types: CableType[] }>("/api/cables").then((d) => d.types)
+    .catch((e) => { cableList = null; throw e; });
+  return cableList;
+}
+export const CABLE_KM = 2;
+/** The base kV of bus row i (1-based), or null when it has none. */
+export const busKv = (c: CaseData, row: number): number | null => {
+  const v = Number(c.bus[row - 1]?.kV);
+  return v > 0 ? v : null;
+};
+/** The branch patch for km of cable `type` from bus row `from` (1-based):
+ *  Kind cable, Cable, Km and R, X, B, Rate from /api/cable in the case's
+ *  units. A bus without a kV takes the type's own rating. */
+export async function cablePatch(c: CaseData, from: number, type?: string, km = CABLE_KM): Promise<Rec> {
+  const types = await cableTypes();
+  const kv = busKv(c, from);
+  const t = types.find((x) => x.name === type)
+    ?? types.find((x) => kv !== null && Math.abs(x.kv - kv) < 0.1 * x.kv) ?? types.find((x) => x.kv === 11)!;
+  const s = c.settings;
+  const r = await post<Rec & { notes: string[] }>("/api/cable", { type: t.name, km, kv: kv ?? t.kv,
+    base: s.base, freq: s.freq, units: s.units === "actual" ? "actual" : "pu" });
+  for (const note of r.notes) log("warn", note);
+  return { Kind: "cable", Cable: t.name, Km: km, R: r.R, X: r.X, B: r.B, Tap: 1, Rate: r.Rate };
+}
+export const isCable = (l: Rec | undefined) => String(l?.Kind ?? "").toLowerCase() === "cable";
+
 export const DC_TECHS: [string, string][] = [["LCC", "LCC (classic, thyristors)"], ["VSC", "VSC (voltage-source)"]];
 
 const finite = (v: unknown) => v !== null && v !== "" && v !== undefined && Number.isFinite(Number(v));

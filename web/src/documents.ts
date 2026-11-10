@@ -21,6 +21,7 @@ export const DOC_TITLES: Record<string, string> = {
   "fault-levels": "Classical short circuit (3-phase)",
   faults: "Detailed short circuit (SLG, LL, DLG)",
   harmonics: "Harmonics (IEEE 519)",
+  reliability: "Reliability of supply",
   ybus: "Admittance matrix (Ybus)",
   iterations: "Iterations",
   answer: "Worked answer",
@@ -395,6 +396,106 @@ registerDoc("short-circuit", (el) => {
       body.replaceChildren();
       notice(body, "No case loaded.");
     } else ask(first ? 0 : 300);
+  };
+  subscribe(draw);
+  draw(getState());
+});
+
+// ---------------------------------------------------------------- reliability
+// How often and how long each bus loses supply when a branch fails, and what
+// a UPS saves, from /api/reliability (reliability.py). Needs no Run: it follows
+// the case a moment after the last edit while it is on screen.
+interface RelAns {
+  problems?: string[]; notes: string[]; base: number;
+  buses: Rec[]; outages: Rec[]; lost: Record<string, number[]>; dark: number[]; over: number[];
+  summary: { ens_mwh: number; load_mw: number; avg_hours: number; outages_cutting: number; outages: number;
+    worst_bus: number | null; words: string };
+  defaults: Record<string, { fail: number; repair: number }>;
+}
+const REL_COLS = ["Bus", "Load (MW)", "UPS (h)", "Failures (/yr)", "Without supply (h/yr)", "Reaching load (/yr)",
+  "Load out (h/yr)", "Availability (%)", "ENS (MWh/yr)"];
+const REL_NAMES = { "Failures (/yr)": "Loses supply (/yr)", "Reaching load (/yr)": "Load interrupted (/yr)",
+  "ENS (MWh/yr)": "Energy not supplied (MWh/yr)" };
+const OUT_COLS = ["From", "To", "Kind", "Fail (/yr)", "Repair (h)", "Trips", "Buses lost", "Lost load (MW)", "ENS (MWh/yr)"];
+
+registerDoc("reliability", (el) => {
+  title(el, "Reliability of supply", "How often and how long each bus is left without supply when a line, cable or "
+    + "transformer fails, how much energy that costs a year, and what a UPS or standby generator at a bus saves. "
+    + "It follows the case as you edit it.");
+  const body = h("div");
+  body.dataset.testid = "rel-body";
+  el.append(body);
+  let seen: CaseData | null = null, timer = 0, token = 0;
+  const refresh = async () => {
+    const c = getState().case;
+    const my = ++token;
+    if (!c) return;
+    body.querySelector(".rel-wait")?.remove();
+    body.prepend(h("p", "cap rel-wait", "Working: every branch out in turn..."));
+    try {
+      const d = await post<RelAns>("/api/reliability?soft=true", caseBody(c));
+      if (my !== token) return;   // a newer request superseded this one
+      body.replaceChildren();
+      for (const note of d.notes ?? []) body.append(h("div", "msg warn", note));
+      if (d.problems) {
+        body.prepend(...d.problems.map((p) => h("div", "msg error", p)));
+        return;
+      }
+      const sm = d.summary;
+      body.prepend(headline(sm.words, sm.outages_cutting ? "bad" : "ok"));
+      const worst = sm.worst_bus ? d.buses[sm.worst_bus - 1]! : null;
+      body.append(cards([
+        ["Energy not supplied", `${fmt(sm.ens_mwh, 1)} MWh/yr`, `of ${fmt(sm.load_mw, 1)} MW load`, sm.ens_mwh > 0],
+        ["Average outage", `${fmt(sm.avg_hours, 2)} h/yr`, "per MW of load"],
+        ["Outages that cut supply", String(sm.outages_cutting), `of ${sm.outages} branches`, sm.outages_cutting > 0],
+        ["Out longest", worst ? `bus ${sm.worst_bus}` : "none", worst ? `${fmt(worst["Load out (h/yr)"], 2)} h/yr` : ""],
+      ]));
+      const load = d.buses.filter((r) => Number(r["Load (MW)"]) > 0 || Number(r["UPS (h)"]) > 0);
+      const [left, right] = cols2(body);
+      left.append(section("Buses with load"), table(load, { cols: REL_COLS, rename: REL_NAMES, maxHeight: 520,
+        bad: (r) => Number(r["Load out (h/yr)"]) > 0,
+        digits: { "Load (MW)": 1, "UPS (h)": 1, "Failures (/yr)": 3, "Without supply (h/yr)": 2, "Reaching load (/yr)": 3,
+          "Load out (h/yr)": 2, "Availability (%)": 4, "ENS (MWh/yr)": 1 } }));
+      right.append(barChart(load.map((r) => String(r.Bus)), load.map((r) => Number(r["Load out (h/yr)"]) || 0), {
+        title: "Hours a year the load is out (after its UPS)", yLabel: "h/yr", digits: 2, from: 0,
+        tone: (v) => (v > 0 ? "bad" : "") }));
+      const hit = d.outages.filter((r) => r["Buses lost"]);
+      body.append(section("Branch outages that cut supply"), hit.length
+        ? table(hit, { cols: OUT_COLS, rename: { "Fail (/yr)": "Failures (/yr)", "ENS (MWh/yr)": "Energy not supplied (MWh/yr)" },
+          maxHeight: 420, digits: { "Fail (/yr)": 3, "Repair (h)": 1, "Lost load (MW)": 1, "ENS (MWh/yr)": 1 } })
+        : h("p", "cap", "None: every bus has a second path and nothing trips after an outage."));
+      const save = h("button", "pbtn", "Save the outage table (CSV)");
+      save.type = "button";
+      save.dataset.testid = "rel-csv";
+      save.addEventListener("click", () => download(new Blob([csv(d.outages)], { type: "text/csv" }), "reliability_outages.csv"));
+      body.append(save);
+      const dl = (k: string) => `${k} ${d.defaults[k]!.fail} a year, ${d.defaults[k]!.repair} h to repair`;
+      body.append(h("p", "cap", "Method: each branch in service fails on its own (first-order outages), the overload "
+        + "relays then act as in a cascade (worst overload trips first), and the buses left dark are out for the "
+        + "branch's repair time. Per bus: how often it loses supply, hours a year without it, and what reaches the load "
+        + "past its UPS: a UPS of T hours carries outages shorter than T, so with a repair time of mean r the load is "
+        + "interrupted in e^(-T/r) of them, for r e^(-T/r) hours on average. Energy not supplied = load x hours out, "
+        + "at the load as entered (the peak: an upper bound). A branch already above its rating is taken to be allowed "
+        + "that loading. Not included: two outages at once, generator outages, switching to another feeder, relay "
+        + "times. DC links do not fail."),
+      h("p", "cap", `Typical values used where a branch has none (round numbers, not a standard): line ${dl("line")}; `
+        + `cable ${dl("cable")}; transformer ${dl("trafo")}. Give a branch its own in Network > Data tables > `
+        + "Branches (Fail, Repair) or its Properties; a UPS in Data tables > Backup supply or the bus's Properties."));
+    } catch (e) {
+      body.querySelector(".rel-wait")?.remove();
+      report(e, "Reliability");
+    }
+  };
+  const draw = (s: State) => {
+    if (s.activeDoc !== "reliability" || s.case === seen) return;
+    const first = seen === null;
+    seen = s.case;
+    clearTimeout(timer);
+    if (!s.case) {
+      token += 1;
+      body.replaceChildren();
+      notice(body, "No case loaded.");
+    } else timer = window.setTimeout(() => void refresh(), first ? 0 : 300);
   };
   subscribe(draw);
   draw(getState());
@@ -975,10 +1076,11 @@ function rowEditor(rows: Rec[], cols: string[], onChange: () => void, o: RowEdit
 // round. Bad cells are marked from the prep_case messages of /api/validate.
 
 const BUS_TYPES = ["Slack", "PV", "PQ"];
-const LINE_KINDS = ["line", "trafo", "dc"];
+const LINE_KINDS = ["line", "cable", "trafo", "dc"];
 const IN_SERVICE = ["yes", "no"];
 const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind", "K0", "Vector",
-  "Pdc", "Tech", "DcLoss", "Qf", "Qt"];   // the last five: DC links (Kind dc, dclink.py)
+  "Pdc", "Tech", "DcLoss", "Qf", "Qt",    // DC links (Kind dc, dclink.py)
+  "Cable", "Km", "Fail", "Repair"];       // a cable's type and length (cables.py), reliability (reliability.py)
 const busCols = (c: CaseData) => ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg",
   ...(c.settings.qlim ? ["Qmin", "Qmax"] : []), "Gs", "Bs", "Bank"];
 const GEN_COLS = ["Bus", "Type", "V", "Pg", "Qg", "Qmin", "Qmax"];
@@ -988,6 +1090,7 @@ const SOLAR_COLS = ["Bus", "Solar"];
 const SC_BUS_COLS = ["Bus", "Type", "Sk", "Sr", "Xd", "K0"];   // short-circuit data of the sources (iec60909.py)
 const MOTOR_COLS = ["Bus", "Motor", "Starter"];                  // induction motors to start (motors.py)
 const CONV_COLS = ["Bus", "Pd", "Conv", "Pulse"];                 // converter loads (harmonics.py)
+const UPS_COLS = ["Bus", "Pd", "Ups"];                            // UPS / backup supply (reliability.py)
 const DAY_COLS = ["Hour", "Load %", "Sun %"];
 
 /** Column headers with the units of the case (per unit or actual). */
@@ -1003,7 +1106,8 @@ function unitLabels(c: CaseData): Record<string, string> {
     Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
     Motor: `Motor rated (${p})`, Starter: "Starter", Conv: `Converter load (${p})`, Pulse: "Pulses (6 or 12)",
     Pdc: `DC power (${p})`, Tech: "DC tech (LCC / VSC)", DcLoss: "DC loss (%)", Qf: `VSC Q into From (${q})`,
-    Qt: `VSC Q into To (${q})`,
+    Qt: `VSC Q into To (${q})`, Cable: "Cable type", Km: "Length (km)", Fail: "Failures (/yr)", Repair: "Repair (h)",
+    Ups: "UPS / backup (h)",
     Sk: "Grid Sk'' (MVA)", Sr: "Rating Sr (MVA)", Xd: "x''d (pu on Sr)", K0: "Z0 / Z1", Vector: "Vector group",
   };
 }
@@ -1063,9 +1167,10 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
 registerDoc("case-tables", (el) => {
   const head = h("div");
   const probs = h("div", "tbl-probs");
-  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, convBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches",
-    "Generators", "Loads", "Shunts", "Solar", "Motors", "Converters", "Short circuit", "Day profile"], "tables") as [HTMLElement,
-    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, convBox, upsBox, scBox, dayBox] = subtabs(el, ["Buses",
+    "Branches", "Generators", "Loads", "Shunts", "Solar", "Motors", "Converters", "Backup supply", "Short circuit", "Day profile"],
+  "tables") as [HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement,
+    HTMLElement, HTMLElement];
   // the default day (GET /api/day): what a case without curves of its own follows
   let dayDefault: Required<Day> | null = null;
   get<Required<Day>>("/api/day").then((d) => {
@@ -1137,7 +1242,7 @@ registerDoc("case-tables", (el) => {
     const at = c.bus.map((b, i) => [b, i] as const).filter(([b]) => has(b)).map(([, i]) => i);
     const rows = at.map((i) => ({ ...c.bus[i]!, Bus: i + 1 }));
     const ed = rowEditor(rows, cols, () => {}, {
-      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : kind === "conv" ? ["Bus", "Pd"] : ["Bus"], labels,
+      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : kind === "conv" || kind === "ups" ? ["Bus", "Pd"] : ["Bus"], labels,
       select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : kind === "motor" ? { Starter: STARTERS.map(([id]) => id) } : {},
       numeric: cols.filter((x) => x !== "Type" && x !== "Starter"),
       cell: (r, col, v) => act(() => editBus(cur(), at[r]!, { [col]: v }), true),
@@ -1213,7 +1318,7 @@ registerDoc("case-tables", (el) => {
       || Number(l.InService) !== 0 ? "yes" : "no" }));
     lineBox.replaceChildren(rowEditor(lines, LINE_COLS, () => {}, {
       index: true, addable: true, name: "line", labels: L, select: { Kind: LINE_KINDS, InService: IN_SERVICE },
-      numeric: LINE_COLS.filter((x) => !["InService", "Kind", "Vector", "Tech"].includes(x)),
+      numeric: LINE_COLS.filter((x) => !["InService", "Kind", "Vector", "Tech", "Cable"].includes(x)),
       cell: (i, col, v) => act(() => editLine(cur(), i, { [col]: col === "InService" ? (v === "no" ? 0 : 1) : v }), true),
       onAdd: () => act(() => addLine(cur())),
       onDelete: (i) => act(() => delLine(cur(), i)),
@@ -1239,6 +1344,10 @@ registerDoc("case-tables", (el) => {
     convBox.prepend(h("p", "cap", "Converter loads: how much of each bus's load (Pd) is drawn through a converter, and its "
       + "pulse number. It is part of Pd, so it cannot be more than Pd and the load flow does not change. See what the "
       + "harmonics do under Power quality > Harmonics, or with the Converter tool (H) on the diagram."));
+    busView(upsBox, c, "ups", UPS_COLS, (b) => n(b.Ups) > 0, { Ups: 4 }, () => ({ Ups: null }), L);
+    upsBox.prepend(h("p", "cap", "A UPS (battery) or standby generator at a bus: how many hours it carries the bus's "
+      + "whole load when the supply is lost. Only the reliability study uses it (Power quality > Reliability of supply); "
+      + "a standby generator with fuel for a day is 24 h."));
     // short circuit: what feeds a fault. A generator row is every Slack / PV bus; a grid
     // connection (Sk) can sit on any bus and replaces the machine there
     busView(scBox, c, "grid", SC_BUS_COLS, (b) => b.Type !== "PQ" || n(b.Sk) > 0,
