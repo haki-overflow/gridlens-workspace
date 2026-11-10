@@ -1,7 +1,8 @@
 """Regression snapshot of every study endpoint on the preset cases.
 
 v1.6 widens the case model (bus numbers, islands, units, imports). With the
-old data every number must stay exactly what v1.5 returned. Keys added later
+old data every number must stay what v1.5 returned (to the last bit or two: v3.6
+lets floats differ by ROUND_OFF, for other CPUs such as CI). Keys added later
 are allowed; keys and values in the snapshot are not allowed to change.
 Regenerated at v2.1 (sparse Newton-Raphson with the analytical Jacobian):
 results within 1.2e-12 of v2.0; the per-iteration mismatches (hist) within
@@ -60,6 +61,9 @@ def _snapshot():
     return out
 
 
+ROUND_OFF = 1e-12   # relative
+
+
 def _contains(old, new, path="$"):
     """Every key/value of old is in new with the same value (new may add keys)."""
     if isinstance(old, dict):
@@ -71,6 +75,12 @@ def _contains(old, new, path="$"):
         assert isinstance(new, list) and len(new) == len(old), f"{path} length"
         for i, (a, b) in enumerate(zip(old, new)):
             _contains(a, b, f"{path}[{i}]")
+    elif isinstance(old, float) and isinstance(new, float):
+        # the same sums on another CPU can round the last bit differently
+        # (seen on GitHub Actions: 1.0388696705975657 vs ...66); anything
+        # larger than ROUND_OFF is a real change
+        assert old == new or abs(old - new) <= ROUND_OFF * max(1.0, abs(old)), \
+            f"{path}: {old!r} != {new!r}"
     else:
         assert old == new, f"{path}: {old!r} != {new!r}"
 
