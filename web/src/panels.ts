@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, DC_TECHS, MOTOR_SIZE, PULSES, STARTERS, isDc, converterPatch, showHarmonics, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type DcState, type Rec, type Settings, type State } from "./app";
+import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, DC_TECHS, MOTOR_SIZE, PULSES, STARTERS, isDc, converterPatch, showHarmonics, cablePatch, cableTypes, isCable, navigate, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type DcState, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -336,6 +336,60 @@ function convGroup(c: CaseData, i: number, s: State): HTMLElement {
   return g;
 }
 
+/** UPS / backup supply at bus i: hours it carries the load (reliability.py). */
+function upsGroup(c: CaseData, i: number): HTMLElement {
+  const b = c.bus[i] ?? {};
+  const hours = Number(b.Ups) || 0;
+  const [g, body] = group("Backup supply (UPS)", hours > 0);
+  const f = numInput(b.Ups ?? 0, (v) => editBus(cur(c), i, { Ups: v > 0 ? v : null }), 2);
+  f.dataset.testid = "ups-hours";
+  f.title = "A UPS (battery) or standby generator: how many hours it carries this bus's whole load when the supply "
+    + "is lost. 0 = none. Only the reliability study uses it.";
+  body.append(row("Carries the load for", f, "h"), actionBtn("Reliability of supply", () => navigate("reliability")));
+  return g;
+}
+
+/** A branch's failure rate and repair time (reliability.py); empty = typical for its kind. */
+function relGroup(c: CaseData, i: number): HTMLElement {
+  const l = c.lines[i] ?? {};
+  const given = Number.isFinite(Number(l.Fail)) && l.Fail !== null && l.Fail !== undefined && l.Fail !== "";
+  const [g, body] = group("Reliability", given);
+  const blank = (k: string) => (v: number) => editLine(cur(c), i, { [k]: v });
+  const fail = numInput(l.Fail, blank("Fail"), 3), rep = numInput(l.Repair, blank("Repair"), 1);
+  fail.placeholder = rep.placeholder = "typical";
+  fail.dataset.testid = "rel-fail";
+  rep.dataset.testid = "rel-repair";
+  fail.title = "How often it fails, per year. Empty = a typical value for its kind (line, cable, transformer).";
+  rep.title = "Mean time to repair it, in hours. Cables take days (the fault has to be found and jointed).";
+  body.append(row("Failures", fail, "/yr"), row("Repair time", rep, "h"));
+  return g;
+}
+
+/** A cable's type and length (cables.py): picking either fills R, X, B and Rate. */
+function cableGroup(c: CaseData, i: number): HTMLElement {
+  const l = c.lines[i] ?? {};
+  const [g, body] = group("Cable");
+  const type = h("select");
+  type.dataset.testid = "cable-type";
+  type.append(new Option(String(l.Cable ?? "(choose a type)"), String(l.Cable ?? ""), true, true));
+  cableTypes().then((ts) => {
+    type.replaceChildren(...(l.Cable ? [] : [new Option("(choose a type)", "", true, true)]),
+      ...ts.map((t) => new Option(`${t.name}  (${t.amps} A)`, t.name, false, t.name === l.Cable)));
+  }).catch(() => {});
+  const km = numInput(l.Km ?? 2, () => apply(), 3);
+  km.dataset.testid = "cable-km";
+  const apply = () => {
+    const len = Number(km.value);
+    if (!type.value || !(len > 0)) return;
+    void cablePatch(cur(c), Number(l.From), type.value, len).then((p) => editLine(cur(c), i, p));
+  };
+  type.addEventListener("change", apply);
+  type.title = "Typical copper XLPE cables (catalogue figures; check the maker's data sheet). Picking one fills R, X, "
+    + "B and Rate for the length below, on this bus's base kV.";
+  body.append(row("Type", type), row("Length", km, "km"));
+  return g;
+}
+
 function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const b = c.bus[i] ?? {};
   const box = h("div", "props");
@@ -362,7 +416,7 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
     box.append(gl);
   }
   box.prepend(g);
-  box.append(bankGroup(c, i, s), motorGroup(c, i, s), convGroup(c, i, s));
+  box.append(bankGroup(c, i, s), motorGroup(c, i, s), convGroup(c, i, s), upsGroup(c, i));
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete bus ${i + 1}`, () => delBus(cur(c), i), true));
   box.append(acts, addActs(c, i + 1));
@@ -452,7 +506,8 @@ function linePanel(c: CaseData, i: number, s: State): HTMLElement {
     box.append(gb, del, addActs(c));
     return box;
   }
-  const [g, body] = group(`${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}`);
+  const cable = isCable(l);
+  const [g, body] = group(`${l.Kind === "trafo" ? "Transformer" : cable ? "Cable" : "Line"} ${l.From}-${l.To}`);
   const ed = (k: string) => (v: number) => editLine(cur(c), i, { [k]: v });
   body.append(
     row("From bus", numInput(l.From, ed("From"), 0)),
@@ -461,9 +516,11 @@ function linePanel(c: CaseData, i: number, s: State): HTMLElement {
     row("X", numInput(l.X, ed("X")), "pu"),
     row("B charging", numInput(l.B, ed("B")), "pu"),
     row("Tap", numInput(l.Tap ?? 1, ed("Tap"), 3), "ratio"),
-    row("Kind", selectInput(["line", "trafo", "dc"], l.Kind === "trafo" ? "trafo" : "line",
+    row("Kind", selectInput(["line", "cable", "trafo", "dc"], l.Kind === "trafo" ? "trafo" : cable ? "cable" : "line",
       (v) => editLine(cur(c), i, { Kind: v }))));
   box.append(g);
+  if (cable) box.append(cableGroup(c, i));
+  box.append(relGroup(c, i));
   if (l.Kind === "trafo" || (Number(l.Ctrl) || 0) !== 0) box.append(tapGroup(c, i, s));
   // the breaker: open = the line is out of service; in live mode the overload relays then act
   const steps = s.live ? liveAnswer()?.cascade?.steps : undefined;
