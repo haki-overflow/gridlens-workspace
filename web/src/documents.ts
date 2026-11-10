@@ -1,6 +1,6 @@
 // Documents: registry, study views, textbook wizard.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { DEFAULT_SETTINGS, NEW_BUS, NEW_LINE, SC_KV, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
+import { DEFAULT_SETTINGS, MOTOR_SIZE, NEW_BUS, NEW_LINE, SC_KV, STARTERS, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
 import { barChart, phasorDiagram, stackedPlot } from "./charts";
 import { type DocDef } from "./shell";
 import { NEED_RUN, cards, cols2, csv, download, field, fmt, h, headline, matrix, notice, numIn, section, selectIn, subtabs, table, title, zip } from "./ui";
@@ -863,6 +863,7 @@ const LOAD_COLS = ["Bus", "Pd", "Qd"];
 const SHUNT_COLS = ["Bus", "Gs", "Bs"];
 const SOLAR_COLS = ["Bus", "Solar"];
 const SC_BUS_COLS = ["Bus", "Type", "Sk", "Sr", "Xd", "K0"];   // short-circuit data of the sources (iec60909.py)
+const MOTOR_COLS = ["Bus", "Motor", "Starter"];                  // induction motors to start (motors.py)
 const DAY_COLS = ["Hour", "Load %", "Sun %"];
 
 /** Column headers with the units of the case (per unit or actual). */
@@ -876,6 +877,7 @@ function unitLabels(c: CaseData): Record<string, string> {
     B: `B (${act ? "µS" : "pu"})`, Tap: "Tap", Shift: "Shift (°)", Rate: "Rate (MVA)",
     InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
     Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
+    Motor: `Motor rated (${p})`, Starter: "Starter",
     Sk: "Grid Sk'' (MVA)", Sr: "Rating Sr (MVA)", Xd: "x''d (pu on Sr)", K0: "Z0 / Z1", Vector: "Vector group",
   };
 }
@@ -935,9 +937,9 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
 registerDoc("case-tables", (el) => {
   const head = h("div");
   const probs = h("div", "tbl-probs");
-  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches", "Generators",
-    "Loads", "Shunts", "Solar", "Short circuit", "Day profile"], "tables") as [HTMLElement, HTMLElement, HTMLElement,
-    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches",
+    "Generators", "Loads", "Shunts", "Solar", "Motors", "Short circuit", "Day profile"], "tables") as [HTMLElement, HTMLElement,
+    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
   // the default day (GET /api/day): what a case without curves of its own follows
   let dayDefault: Required<Day> | null = null;
   get<Required<Day>>("/api/day").then((d) => {
@@ -1009,8 +1011,9 @@ registerDoc("case-tables", (el) => {
     const at = c.bus.map((b, i) => [b, i] as const).filter(([b]) => has(b)).map(([, i]) => i);
     const rows = at.map((i) => ({ ...c.bus[i]!, Bus: i + 1 }));
     const ed = rowEditor(rows, cols, () => {}, {
-      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : ["Bus"], labels, select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : {},
-      numeric: cols.filter((x) => x !== "Type"),
+      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : ["Bus"], labels,
+      select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : kind === "motor" ? { Starter: STARTERS.map(([id]) => id) } : {},
+      numeric: cols.filter((x) => x !== "Type" && x !== "Starter"),
       cell: (r, col, v) => act(() => editBus(cur(), at[r]!, { [col]: v }), true),
       onDelete: (r) => act(() => editBus(cur(), at[r]!, clear(cur().bus[at[r]!]!))),
       onAdd: () => pick.focus(),
@@ -1099,6 +1102,12 @@ registerDoc("case-tables", (el) => {
       { Bs: 0, Gs: 0 }, () => ({ Gs: 0, Bs: 0 }), L);
     busView(solarBox, c, "solar", SOLAR_COLS, (b) => n(b.Solar) > 0,
       { Solar: act_ ? 0.2 * c.settings.base : 0.2 }, () => ({ Solar: 0 }), L);
+    busView(motorBox, c, "motor", MOTOR_COLS, (b) => n(b.Motor) > 0,
+      { Motor: act_ ? MOTOR_SIZE * c.settings.base : MOTOR_SIZE, Starter: "DOL" }, () => ({ Motor: 0, Starter: null }), L);
+    motorBox.prepend(h("p", "cap", "Induction motors to start: rated output and starter (DOL = direct on line, about "
+      + "6 x rated current; Star-delta a third of it; Autotransformer at 65 %, 0.42 of it). The load flow and Run leave "
+      + "them out: a motor already running belongs in Pd. Start one with the Motor tool (M) on the diagram or its bus's "
+      + "Properties."));
     // short circuit: what feeds a fault. A generator row is every Slack / PV bus; a grid
     // connection (Sk) can sit on any bus and replaces the machine there
     busView(scBox, c, "grid", SC_BUS_COLS, (b) => b.Type !== "PQ" || n(b.Sk) > 0,
@@ -1137,13 +1146,13 @@ registerDoc("case-tables", (el) => {
       const prev = shown;
       shown = s.case;
       if (!s.case) {
-        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, scBox, dayBox]) b.replaceChildren();
+        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, scBox, dayBox]) b.replaceChildren();
         notice(probs, "No case loaded.");
         return;
       }
       const sameShape = !!prev && prev.bus.length === s.case.bus.length && prev.lines.length === s.case.lines.length
         && prev.settings.qlim === s.case.settings.qlim && prev.settings.units === s.case.settings.units
-        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar", "Bank"].every((k) =>
+        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar", "Bank", "Motor"].every((k) =>
           (Number(b[k]) === 0) === (Number(s.case!.bus[i]?.[k]) === 0) && (k !== "Type" || b[k] === s.case!.bus[i]?.[k])));
       if (!(writing && sameShape)) build(s.case);
     }
