@@ -1,4 +1,32 @@
-# Notes for the next session (v3.6: roadmap item 6, harmonics, DONE by Fable 5.2; next is item 7 -> Fable 5.2 for the AC/DC solve)
+# Notes for the next session (v3.6: roadmap item 7, HVDC links, DONE by Fable 5.2; next is item 8, cables + UPS, not marked for Fable -> Opus 5.5 / Sonnet 5.5)
+
+## DONE: roadmap item 7, power converters / HVDC links (Fable 5.2, 2026-11-10), on v3.6, pushed
+Engine `dclink.py` (LCC converter equations, VSC, the AC/DC load flow), hooked into
+`gridcore.loadflow`, and the web part: the DC link tool (K) on the diagram, a DC link's Properties
+with a live readout, DC columns in Data tables > Branches and the Excel template, a DC links table
+under Solve > Results. Details: AGENTS.md "HVDC links".
+- Decisions made without asking (tell the user if they come up): a link is a branch row with Kind
+  "dc" (kept out of the AC network inside prep_case); LCC with fixed constants (xc 0.15, alpha 15,
+  gamma 18 deg, taps 0.85 to 1.15 without steps); power set at the sending end; the DC line as a
+  loss in % of the rating (no DC kV / ohm); VSC with set Q and 1 % loss per converter, no voltage
+  control; N-1, the P-V curve and the cascade hold the links as loads; a link is not an N-1
+  outage; a new link is 0.1 pu rated 0.2 x base; tool key K.
+- Numerics worth knowing: feeding the AC voltages straight back into the DC equations swings
+  between two states when a converter is at a limit on a weak grid; dclink.settle switches to
+  Newton on the converter-bus voltages after three rounds (test_weak_ac_side_at_a_limit...).
+- Example to show: tests/data/case30.m, DC link tool (K), drag bus 2 to bus 30: 10 MW taken, 9.95
+  delivered, 4.04 / 4.47 MVAr drawn, alpha 15 deg, bus 30 0.968 -> 0.972; Technology VSC: 9.75 MW,
+  no MVAr.
+- 407 tests pass; live_check 60 fps; walkthrough parts 1-12 pass, except the case118 slider gate
+  again (128 ms max, gate 100; the test suite ran beside it): the container, as before (a case
+  without a link goes through the same code as before, one `present` check more).
+- Left out on purpose (offer, do not build unasked): station filters / capacitor banks, the link's
+  harmonics, VSC voltage control, discrete converter taps, mode shift, link outages in N-1, DC
+  kV / kA, multi-terminal DC.
+- NEXT: roadmap item 8, cables + UPS / backup supply (reliability). NOT marked for Fable: by the
+  handoff rule this Fable session stops here; the user switches to Opus 5.5 (or Sonnet 5.5),
+  /clear, "continue from NOTES.md".
+
 
 ## DONE: roadmap item 6, harmonics / power quality (Fable 5.2, 2026-11-10), on v3.6, pushed
 Engine `harmonics.py` (harmonic penetration: the ideal converter's I1 / h currents, the network
@@ -28,8 +56,7 @@ Details: AGENTS.md "Harmonics from converter loads".
 - Left out on purpose (offer, do not build unasked): typical / measured spectrum per converter,
   passive filters, IEEE 519 current limits (TDD), harmonics along the day, skin effect and long
   lines, triplen orders, capacitor overload check, CSV export.
-- NEXT: roadmap item 7, power converters / HVDC links, marked "-> Fable 5.2 for the AC/DC solve":
-  stay on Fable 5.2 for the engine; ask the user how much of its UI Fable should do.
+- (done) roadmap item 7, HVDC links (Fable 5.2, engine and UI).
 
 
 ## DONE: roadmap item 5, induction motor starting (Opus 5.5, 2026-11-10), on v3.6, pushed
@@ -233,7 +260,7 @@ diagram. Run holds them where they settled for N-1 and the P-V curve. Details: A
 4. (done in v3.6) Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY]
 5. (done in v3.6) Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
 6. (done in v3.6) Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY]
-7. Power converters / HVDC links. [CERN/DESY, HVDC firms] -> Fable 5.2 for the AC/DC solve
+7. (done in v3.6) Power converters / HVDC links. [CERN/DESY, HVDC firms]
 8. Cables + UPS / backup supply (reliability). [CERN/DESY]
 Alongside, early: CI on GitHub Actions with a test badge, and a validation report (GridLens vs
 MATPOWER / pandapower error tables). File formats: Excel input template first (user: "for now
