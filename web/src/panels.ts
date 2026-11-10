@@ -184,10 +184,10 @@ function projectPanel(c: CaseData): HTMLElement {
   return box;
 }
 
-/** Live mode: a slider for one value of bus i (Pd or Pg), from 0 to twice
+/** Live mode: a slider for one value of bus i (Pd, Pg or the solar peak), from 0 to twice
  *  its value (at least 1 pu or base MVA). Each step is solved at once; the
  *  drag is one undo step. field is the value's text box, kept in step. */
-function slider(c: CaseData, i: number, key: "Pd" | "Pg", label: string, field: HTMLInputElement): HTMLElement {
+function slider(c: CaseData, i: number, key: "Pd" | "Pg" | "Solar", label: string, field: HTMLInputElement): HTMLElement {
   const actual = c.settings.units === "actual";
   const toMW = actual ? 1 : c.settings.base;
   const v0 = Number(c.bus[i]?.[key]) || 0;
@@ -213,7 +213,7 @@ function slider(c: CaseData, i: number, key: "Pd" | "Pg", label: string, field: 
   };
   r.addEventListener("input", () => step(false));
   r.addEventListener("change", () => step(true));
-  r.title = `Drag to change ${key}: the diagram follows at once`;
+  r.title = `Drag to change ${key === "Solar" ? "the solar peak" : key}: the diagram follows at once`;
   const row = h("label", "prow pslide-row");
   row.append(name, r);
   return row;
@@ -224,7 +224,10 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const box = h("div", "props");
   const [g, body] = group(`Bus ${i + 1}`);
   const ed = (k: string) => (v: number) => editBus(cur(c), i, { [k]: v });
-  const pg = numInput(b.Pg, ed("Pg")), pd = numInput(b.Pd, ed("Pd"));
+  const pg = numInput(b.Pg, ed("Pg")), pd = numInput(b.Pd, ed("Pd")), sun = numInput(b.Solar ?? 0, ed("Solar"));
+  sun.dataset.testid = "solar-peak";
+  sun.title = "Solar panels at this bus: what they produce under a clear noon sky. Day in the toolbar shows it "
+    + "follow the sun; the case as entered has no sun.";
   body.append(
     row("Type", selectInput(["Slack", "PV", "PQ"], String(b.Type ?? "PQ"), (v) => editBus(cur(c), i, { Type: v }))),
     row("V setpoint", numInput(b.V, ed("V")), "pu"),
@@ -232,11 +235,13 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
     row("Qg", numInput(b.Qg, ed("Qg")), "pu"),
     row("Pd", pd, "pu"),
     row("Qd", numInput(b.Qd, ed("Qd")), "pu"),
-    row("Shunt Bs", numInput(b.Bs ?? 0, ed("Bs")), "pu"));
+    row("Shunt Bs", numInput(b.Bs ?? 0, ed("Bs")), "pu"),
+    row("Solar peak", sun, "pu"));
   if (s.live) {   // the Slack's Pg is an answer, not a set-point: no slider for it
     const [gl, bl] = group("Sliders");
     if (b.Type === "PV") bl.append(slider(c, i, "Pg", "Generator", pg));
     bl.append(slider(c, i, "Pd", "Load", pd));
+    if (s.hour !== null || (Number(b.Solar) || 0) > 0) bl.append(slider(c, i, "Solar", "Solar peak", sun));
     box.append(gl);
   }
   box.prepend(g);
