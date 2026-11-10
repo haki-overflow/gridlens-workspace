@@ -37,6 +37,11 @@
    chip's fault type gives a line-to-earth fault; it stays with Live off; a
    grid connection in Data tables raises the current and leaves Run's results
    fresh; Clear; the IEC 60909 tab lists every bus without a Run.
+10. Motor starting: on case30 (after Run) the Motor tool puts a 5 MW motor on
+   bus 26 and starts it: the chip plays Before, then Starting (bus 26 0.796 pu,
+   18.1 % dip, too deep), the label is red; Before / Running; Live off keeps
+   it; a star-delta starter (Properties) makes it start; Run's results stay
+   fresh; Data tables > Motors has the row; Clear, and Delete takes the motor.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -558,6 +563,62 @@ def short(b, bad):
     ctx.close()
 
 
+def motor(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.get_by_text("Run", exact=True).first.click()
+    pg.wait_for_selector(SOLVED, timeout=30000)
+    chip = lambda: pg.locator("[data-testid=motor] .ctext").inner_text()
+    has = lambda words: pg.wait_for_function(
+        "w => document.querySelector('[data-testid=motor] .ctext').textContent.includes(w)", arg=words)
+    label = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    pg.keyboard.press("m")
+    pg.locator('[data-hit="bus:25"]').click()
+    has("before: off")
+    print("ok Motor: the start plays from Before")
+    has("starting:")
+    text = chip()
+    need("bus 26 0.796 pu, dip 18.1 %" in text and text.endswith("too deep") and label(25) == "26  0.796  -18.1 %"
+         and pg.locator(".sym.motor.on").count() == 2 and state(pg, "case.bus[25].Motor") == 0.05,
+         "Motor tool on bus 26: " + text, bad)
+    pg.click("[data-testid=motor-stage-0]")
+    has("before: off")
+    need(label(25) == "26  0.972" and "before: off" in chip(), "Motor: Before shows the case as entered", bad)
+    pg.click("[data-testid=motor-stage-2]")
+    has("running")
+    need("running" in chip() and label(25).startswith("26  0.93"), "Motor: Running: " + label(25), bad)
+    pg.click("[data-testid=motor-stage-1]")
+    pg.click("[data-testid=live]")   # its own load flows: it stays with Live off
+    pg.wait_for_timeout(400)
+    need(label(25) == "26  0.796  -18.1 %", "Motor: still there with Live off", bad)
+    pg.click("[data-testid=live]")
+    pg.select_option("[data-testid=motor-starter]", "Star-delta")
+    has("star-delta")
+    has("starts")
+    need(chip().endswith("starts") and pg.locator(SOLVED).count() == 1,
+         "Star-delta: " + chip() + "; Run's results stay fresh", bad)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Data tables").first.click()
+    pg.locator(".subtabs button", has_text="Motors").click()
+    pg.wait_for_selector('[data-t="motor"][data-r="25"][data-c="Motor"]')
+    need(pg.locator(".subpane.on table.grid tr").count() == 2, "Data tables: Motors lists the motor at bus 26", bad)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.click("[data-testid=motor-clear]")
+    pg.wait_for_function("document.querySelectorAll('[data-testid=motor]:not([hidden])').length === 0")
+    need(state(pg, "motor") is None and not label(25).endswith("%"), "Clear: the live picture is back", bad)
+    pg.locator(".ctool", has_text="Delete").click()   # (the Delete key would delete the selected bus)
+    pg.locator('[data-hit="motor:25"]').click()
+    pg.wait_for_function("document.querySelectorAll('.sym.motor').length === 0")
+    need(state(pg, "case.bus[25].Motor") == 0, "Delete: the motor is gone", bad)
+    need(not scrolls(pg), "Motor: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -572,6 +633,7 @@ def main() -> int:
         controls(b, bad)
         excel(b, bad)
         short(b, bad)
+        motor(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
