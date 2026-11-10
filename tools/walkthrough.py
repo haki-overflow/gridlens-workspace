@@ -42,6 +42,13 @@
    18.1 % dip, too deep), the label is red; Before / Running; Live off keeps
    it; a star-delta starter (Properties) makes it start; Run's results stay
    fresh; Data tables > Motors has the row; Clear, and Delete takes the motor.
+11. Harmonics: on case30 (after Run) the Converter tool draws bus 26's load
+   through a 6-pulse converter: the chip names the worst THD against its
+   IEEE 519 limit, bus 26's label is red, amps on the branches; the 5th alone;
+   Live off keeps it; 12-pulse (Properties) lowers it; Run's results stay
+   fresh; Results opens Power quality > Harmonics with the table, the spectrum
+   and the frequency scan; Data tables > Converters has the row; Clear, and
+   Delete takes the converter but leaves the load.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -55,7 +62,7 @@ from playwright.sync_api import sync_playwright
 
 URL = os.environ.get("URL", "http://localhost:8000")
 CHROME = os.environ.get("CHROME", "/opt/pw-browsers/chromium-1194/chrome-linux/chrome")
-VIEWS = ["Network", "Solve", "Safety check", "Short circuit", "Show working", "Tools"]
+VIEWS = ["Network", "Solve", "Safety check", "Short circuit", "Power quality", "Show working", "Tools"]
 SOLVED = '.ws-title .read b.ok:text-is("SOLVED")'  # the SOLUTION readout after Run
 LIVE = '.ws-title .read b.ok:text-is("LIVE")'      # ... while live mode shows the answer
 STATE = "JSON.parse(localStorage.getItem('gridlens.project'))"
@@ -619,6 +626,76 @@ def motor(b, bad):
     ctx.close()
 
 
+def harm(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.get_by_text("Run", exact=True).first.click()
+    pg.wait_for_selector(SOLVED, timeout=30000)
+    chip = lambda: pg.locator("[data-testid=harm] .ctext").inner_text()
+    has = lambda words: pg.wait_for_function(
+        "w => document.querySelector('[data-testid=harm] .ctext').textContent.includes(w)", arg=words)
+    label = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    red = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                ".find(e => e.textContent.startsWith(i + '  ')).getAttribute('style')", i + 1)
+    pg.keyboard.press("h")
+    pg.locator('[data-hit="bus:25"]').click()
+    has("worst: bus 26")
+    text = chip()
+    amps = pg.locator(".harm-label").count()
+    need("1 converter" in text and "bus 26 THD 10.1 % (limit 2.5 %)" in text and "over the limit" in text
+         and label(25) == "26  10.1 %" and "--red" in red(25) and pg.locator(".sym.conv.on").count() == 1
+         and state(pg, "case.bus[25].Conv") == 0.035 and state(pg, "case.bus[25].Pd") == 0.035 and amps > 5,
+         f"Converter tool on bus 26: {text}; {amps} branches labelled in A", bad)
+    need(pg.locator(SOLVED).count() == 1, "Harmonics: Run's results stay fresh", bad)
+    pg.select_option("[data-testid=harm-order]", "5")
+    has("5th harmonic (250 Hz)")
+    need("largest at bus 26: 2.63 % (limit 1.5 %)" in chip() and label(25) == "26  2.63 %"
+         and state(pg, "harm.order") == 5, "5th alone: " + chip(), bad)
+    pg.select_option("[data-testid=harm-order]", "")
+    has("worst: bus 26")
+    pg.click("[data-testid=live]")   # its own load flow: it stays with Live off
+    pg.wait_for_timeout(400)
+    need(label(25) == "26  10.1 %", "Harmonics: still there with Live off", bad)
+    pg.click("[data-testid=live]")
+    pg.select_option("[data-testid=conv-pulse]", "12")
+    has("THD 7.1 %")
+    need(pg.locator("[data-testid=harm-order] option").count() == 9, "12-pulse: " + chip() + "; 8 orders left", bad)
+    pg.select_option("[data-testid=conv-pulse]", "6")
+    has("THD 10.1 %")
+    pg.click("[data-testid=harm-results]")
+    pg.wait_for_selector("[data-testid=harm-body] table.grid")
+    body = pg.locator("[data-testid=harm-body]")
+    head = body.locator(".headline").inner_text()
+    rows = body.locator("table.grid").first.locator("tr").count() - 1
+    need(head.startswith("Over the limit at") and "bus 26 with THD 10.1 %" in head and rows == 30
+         and "frequency scan at bus 26" in body.inner_text().lower() and body.locator("svg.chart").count() == 3,
+         f"Harmonics page: {rows} buses, 3 charts. " + head, bad)
+    need(not scrolls(pg), "Harmonics page does not scroll", bad)
+    pg.locator(".flow-list > *", has_text="Network").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Data tables").first.click()
+    pg.locator(".subtabs button", has_text="Converters").click()
+    pg.wait_for_selector('[data-t="conv"][data-r="25"][data-c="Conv"]')
+    need(pg.locator(".subpane.on table.grid tr").count() == 2, "Data tables: Converters lists the converter at bus 26", bad)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.click("[data-testid=harm-clear]")
+    pg.wait_for_function("document.querySelectorAll('[data-testid=harm]:not([hidden])').length === 0")
+    need(state(pg, "harm") is None and label(25) == "26  0.972" and pg.locator(".sym.conv").count() == 1,
+         "Clear: the live picture is back, the converter stays", bad)
+    pg.locator(".ctool", has_text="Delete").click()
+    pg.locator('[data-hit="conv:25"]').click()
+    pg.wait_for_function("document.querySelectorAll('.sym.conv').length === 0")
+    need(state(pg, "case.bus[25].Conv") == 0 and state(pg, "case.bus[25].Pd") == 0.035,
+         "Delete: the converter is gone, the load stays", bad)
+    need(not scrolls(pg), "Harmonics: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -634,6 +711,7 @@ def main() -> int:
         excel(b, bad)
         short(b, bad)
         motor(b, bad)
+        harm(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
