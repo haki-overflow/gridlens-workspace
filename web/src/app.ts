@@ -260,7 +260,10 @@ export interface Settings {
   qlim: boolean; taps: boolean; shunts: boolean;
   init: string; fallback: boolean; freq: number; units: "pu" | "actual";
 }
-export interface CaseData { name: string; bus: Rec[]; lines: Rec[]; settings: Settings }
+/** The 24 h day: hourly shares (00:00 to 23:00) of the entered load and of
+ *  the solar peak; a missing curve is the server's default (GET /api/day). */
+export interface Day { load?: number[]; sun?: number[] }
+export interface CaseData { name: string; bus: Rec[]; lines: Rec[]; settings: Settings; day?: Day }
 export interface Study extends Rec {
   res: Rec[]; flows: Rec[]; cmp: Rec[]; n1: Rec[]; ok: boolean; its: number;
   hist: number[]; method: string; tol: number; base: number; vmin: number; vmax: number;
@@ -283,6 +286,7 @@ export interface State {
   outage: number | null; // index of the line shown tripped on the diagram
   live: boolean; // live mode: the load flow is solved again after every edit
   paused: boolean; // live mode: the flow dots stand still
+  hour: number | null; // the 24 h day: the hour on the diagram (0 to 24); null = the case as entered
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -299,7 +303,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  live: true, paused: false, openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, paused: false, hour: null, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });
@@ -389,8 +393,15 @@ export function redo(): void {
 }
 
 export function caseSig(c: CaseData | null): string | null {
-  // bar positions (x, y) only place the diagram; they do not change results
-  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, ...b }) => b), c.lines, c.settings]) : null;
+  // bar positions (x, y) only place the diagram; they do not change results.
+  // Solar and the day curves only count at an hour of the day (daySig): Run
+  // solves the case as entered
+  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, ...b }) => b), c.lines, c.settings]) : null;
+}
+
+/** What the day summary depends on: the case, its solar and its day curves. */
+export function daySig(c: CaseData | null): string | null {
+  return c ? JSON.stringify([caseSig(c), c.bus.map((b) => Number(b.Solar) || 0), c.day ?? null]) : null;
 }
 
 // ---- live --------------------------------------------------------------
@@ -407,9 +418,13 @@ export interface Live {
   sig: string | null;   // caseSig of the case it was solved for
   res: Rec[]; flows: Rec[]; ok: boolean; iterations: number; base: number; loss_mw: number;
   loading: (number | null)[];   // % of Rate per branch, in flows order
+  day?: Moment;         // asked at an hour of the day: the readout of that moment
   cascade?: Cascade;    // a breaker is open: what the overload relays did (res, flows = the last step)
   play?: boolean;       // a breaker was just clicked: the diagram plays the steps
 }
+
+/** One moment of the day (MW): the demand, the solar produced, what the Slack buses generate. */
+export interface Moment { hour: number; load_mw: number; solar_mw: number; slack_mw: number }
 
 // Trip + cascade: while a breaker is open (a line with InService 0) the
 // answer comes from /api/cascade instead: the case as it stands, then one
@@ -432,6 +447,7 @@ let liveAns: Live | null = null;
 const liveListeners = new Set<(a: Live | null) => void>();
 let liveCase: CaseData | null = null;   // the case object last looked at
 let liveSig: string | null = null;      // its signature: asked for, or already answered
+let liveHour: number | null = null;     // the hour last looked at
 let liveBusy = false, liveAgain = false;
 let liveDown = false;                   // the server did not answer: said once
 let liveGen = 0;                        // goes up when answers on their way stop mattering
@@ -458,6 +474,7 @@ function dropLive(): void {
   liveGen += 1;
   liveCase = liveSig = null;
   setLive(null);
+  dropDay();
 }
 
 /** Called after every state change: ask for a new answer when the case
@@ -467,9 +484,12 @@ function wantLive(): void {
     if (liveSig !== null || liveAns) dropLive();
     return;
   }
-  if (state.case === liveCase) return;
+  if (state.case === liveCase && state.hour === liveHour) return;
   liveCase = state.case;
-  const sig = caseSig(state.case);
+  liveHour = state.hour;
+  // at an hour of the day the answer also follows the hour, the solar and the curves
+  const sig = state.hour === null ? caseSig(state.case) : `${state.hour}|${daySig(state.case)}`;
+  wantDay();
   if (sig === liveSig) return;
   liveSig = sig;
   void liveSolve();
@@ -486,11 +506,12 @@ async function liveSolve(): Promise<void> {
       liveAgain = false;
       const c = state.case, sig = liveSig, gen = liveGen;
       if (!c || !state.live) break;
+      const at = state.hour === null ? "" : `&hour=${state.hour}`;
       try {
         // soft: bad data comes back as 200 {problems}, so a drawing in progress
         // does not fill the browser console with failed requests
-        const out = c.lines.some(isOpen) ? await cascadeSolve(c)
-          : await call<Omit<Live, "sig"> & { problems?: string[] }>("POST", "/api/loadflow?soft=true", c);
+        const out = c.lines.some(isOpen) ? await cascadeSolve(c, at)
+          : await call<Omit<Live, "sig"> & { problems?: string[] }>("POST", `/api/loadflow?soft=true${at}`, c);
         if (gen !== liveGen) continue;   // stale: it belongs to a case that is gone
         liveDown = false;
         const play = playNext && !liveAgain;   // played once the answer is the newest case's
@@ -511,12 +532,118 @@ async function liveSolve(): Promise<void> {
 }
 
 /** /api/cascade as a live answer: the diagram's numbers are the last step's. */
-async function cascadeSolve(c: CaseData): Promise<Omit<Live, "sig"> & { problems?: string[] }> {
-  const out = await call<Cascade & { base: number; problems?: string[] }>("POST", "/api/cascade?soft=true", c);
+async function cascadeSolve(c: CaseData, at = ""): Promise<Omit<Live, "sig"> & { problems?: string[] }> {
+  const out = await call<Cascade & { base: number; day?: Moment; problems?: string[] }>("POST", `/api/cascade?soft=true${at}`, c);
   if (out.problems) return { res: [], flows: [], ok: false, iterations: 0, base: 0, loss_mw: 0, loading: [], problems: out.problems };
   const last = out.steps[out.steps.length - 1]!;
   return { res: last.res, flows: last.flows, ok: true, iterations: 0, base: out.base, loss_mw: last.loss_mw,
-    loading: last.loading, cascade: { steps: out.steps, open: out.open } };
+    loading: last.loading, day: out.day, cascade: { steps: out.steps, open: out.open } };
+}
+
+// ---- day ---------------------------------------------------------------
+
+// The 24 h day (timeline.py). With the Day toggle on, State.hour is the hour
+// on the diagram: the live answer is asked at that hour (loads scaled by the
+// day's load curve, solar fed in), and /api/timeline gives the whole day in
+// one answer for the strip chart under the diagram. Like the live answer it
+// is kept out of the state: one request in flight, asked a moment after the
+// last edit (a slider drag is many edits), dropped when the case is replaced.
+// Run and the full study stay on the case as entered (19:00, no sun).
+export interface DayRow {
+  hour: number; load_mw: number; solar_mw: number; slack_mw: number | null; loss_mw: number | null;
+  vmin: number | null; vmax: number | null; max_loading: number | null; over: number | null;
+  low: number | null; high: number | null; dead: number | null; lost_mw: number | null;
+  trips: number | null; ok: boolean;
+}
+export interface DaySeries { sig: string | null; load: number[]; sun: number[]; rows: DayRow[] }
+
+export const DAY_STEP = 0.25;   // h: the hour slider's step and the summary's rows
+export const DAY_START = 19;    // the hour the Day toggle opens at: the case as entered
+const DAY_WAIT = 300;           // ms after the last edit before the day is asked again
+
+let dayAns: DaySeries | null = null;
+const dayListeners = new Set<(d: DaySeries | null) => void>();
+let dayKey: string | null = null;       // daySig asked for, or already answered
+let dayTimer = 0, dayBusy = false, dayAgain = false, dayGen = 0;
+
+export const daySeries = () => dayAns;
+
+export function onDay(fn: (d: DaySeries | null) => void): () => void {
+  dayListeners.add(fn);
+  return () => dayListeners.delete(fn);
+}
+
+function setDay(d: DaySeries | null): void {
+  if (d === dayAns) return;
+  dayAns = d;
+  for (const fn of dayListeners) fn(d);
+}
+
+function dropDay(): void {
+  dayGen += 1;
+  dayKey = null;
+  clearTimeout(dayTimer);
+  setDay(null);
+}
+
+/** Called with wantLive: ask for the day again when what it depends on changed. */
+function wantDay(): void {
+  if (!state.live || !state.case || state.hour === null) {
+    if (dayKey !== null || dayAns) dropDay();
+    return;
+  }
+  const key = daySig(state.case);
+  if (key === dayKey) return;
+  const first = dayKey === null;
+  dayKey = key;
+  clearTimeout(dayTimer);
+  dayTimer = window.setTimeout(() => void daySolve(), first ? 0 : DAY_WAIT);
+}
+
+async function daySolve(): Promise<void> {
+  if (dayBusy) {
+    dayAgain = true;
+    return;
+  }
+  dayBusy = true;
+  try {
+    do {
+      dayAgain = false;
+      const c = state.case, key = dayKey, gen = dayGen;
+      if (!c || key === null) break;
+      try {
+        const out = await call<Omit<DaySeries, "sig"> & { problems?: string[] }>("POST", "/api/timeline?soft=true", c);
+        if (gen !== dayGen) continue;
+        setDay(out.problems ? null : { ...out, sig: key });
+      } catch {
+        if (gen === dayGen) setDay(null);   // live mode already said the server is away
+      }
+    } while (dayAgain);
+  } finally {
+    dayBusy = false;
+  }
+}
+
+/** Day toggle: on opens at 19:00 (the case as entered), off returns to it. */
+export function toggleDay(): void {
+  setState({ hour: state.hour === null ? DAY_START : null });
+}
+
+/** Move the day's clock (0 to 24 h). */
+export function setHour(hour: number): void {
+  if (state.hour !== null && hour !== state.hour) setState({ hour: Math.min(24, Math.max(0, hour)) });
+}
+
+/** Change the day's curves (Data tables > Day profile); undefined = the default day. One undo step. */
+export function editDay(c: CaseData, day: Day | undefined): void {
+  const { day: _old, ...rest } = c;
+  setState({ case: day ? { ...rest, day } : rest });
+}
+
+/** "07:15" for 7.25. */
+export function clock(hour: number): string {
+  const m = Math.round(hour * 60);
+  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
 export function isStale(s: State = state): boolean {
@@ -558,7 +685,7 @@ export async function importProject(file: File): Promise<void> {
   }
   setState({
     case: { name: c.name ?? file.name, bus: c.bus, lines: c.lines,
-            settings: { ...DEFAULT_SETTINGS, ...(c.settings ?? {}) } },
+            settings: { ...DEFAULT_SETTINGS, ...(c.settings ?? {}) }, ...(c.day ? { day: c.day } : {}) },
     view: { ...state.view, ...(data.view ?? {}) }, selection: null, fileName: file.name, started: true,
     results: null, solvedCase: null, solvedSig: null, outage: null, conversion: null, messages: [],
   });
@@ -742,7 +869,7 @@ export function editBus(c: CaseData, i: number, patch: Rec, extra: Extra = {}): 
 export function slideBus(start: CaseData, i: number, patch: Rec, done: boolean): void {
   const c = state.case ?? start;
   const next = { ...c, bus: c.bus.map((b, k) => (k === i ? { ...b, ...patch } : b)) };
-  if (done && next.bus[i] !== start.bus[i] && caseSig(next) !== caseSig(start)) {
+  if (done && next.bus[i] !== start.bus[i] && daySig(next) !== daySig(start)) {
     undoStack.push(start);
     if (undoStack.length > HISTORY) undoStack.shift();
     redoStack.length = 0;
