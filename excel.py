@@ -148,3 +148,74 @@ def template(case=None):
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+def _table(wb, title, need):
+    """A sheet as a DataFrame: headers in row 1, empty rows skipped, the
+    required columns checked."""
+    if title not in wb.sheetnames:
+        raise ValueError(f"the workbook has no '{title}' sheet (use File > Excel template).")
+    rows = list(wb[title].iter_rows(values_only=True))
+    head = [str(h).strip() if h is not None else "" for h in (rows[0] if rows else ())]
+    df = pd.DataFrame([r for r in rows[1:] if any(v not in (None, "") for v in r)],
+                      columns=head or None)
+    df = df.loc[:, [h for h in df.columns if h]]
+    for c in df.columns:   # numbers as numbers, empty cells as NaN; a typed word stays (validation names it)
+        v = pd.to_numeric(df[c], errors="coerce")
+        if v.notna().sum() == df[c].notna().sum():
+            df[c] = v
+    missing = [c for c in need if c not in df]
+    if missing:
+        raise ValueError(f"the '{title}' sheet needs the column(s) {', '.join(missing)} in row 1.")
+    return df
+
+
+def read(data, name="case"):
+    """A filled template (bytes) -> {name, base, bus, lines, notes, settings}
+    as formats.read_case gives, plus settings {units, freq}. Branch From /
+    To / Ctrl hold bus numbers (Num); they come back as bus rows 1..N."""
+    try:
+        wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    except Exception as e:   # not a zip, not an .xlsx
+        raise ValueError(f"this is not an Excel workbook (.xlsx): {e}") from None
+    notes, cfg = [], {}
+    if "Settings" in wb.sheetnames:
+        for k, v, *_ in wb["Settings"].iter_rows(values_only=True, max_col=2):
+            if k is not None:
+                cfg[str(k).strip()] = v
+    base = float(cfg.get("Base MVA") or 100.0)
+    units = str(cfg.get("Units") or "pu").strip().lower()
+    if units not in ("pu", "actual"):
+        raise ValueError(f"Settings: Units must be pu or actual, not {units!r}.")
+    bus = _table(wb, "Buses", NEED_BUS)
+    lines = _table(wb, "Branches", NEED_BRANCH)
+    bus["Type"] = [str(t).strip().capitalize() if t is not None else t for t in bus["Type"]]
+    bus["Type"] = bus["Type"].replace({"Pv": "PV", "Pq": "PQ"})
+    if "Num" not in bus or pd.to_numeric(bus["Num"], errors="coerce").isna().any():
+        if "Num" in bus:
+            notes.append("Some buses have no number: the rows were numbered 1..N.")
+        bus["Num"] = range(1, len(bus) + 1)
+    num = pd.to_numeric(bus["Num"]).astype(int)
+    dup = sorted(set(num[num.duplicated()]))
+    if dup:
+        raise ValueError("Buses: each bus needs its own number; repeated: "
+                         + ", ".join(map(str, dup)) + ".")
+    bus["Num"] = num
+    row = {n: i + 1 for i, n in enumerate(num)}
+    for c in ("From", "To"):
+        v = pd.to_numeric(lines[c], errors="coerce")
+        bad = [f"row {i + 2}" for i, x in enumerate(v) if x not in row]
+        if bad:
+            raise ValueError(f"Branches: {c} must be a bus number from the Buses sheet ("
+                             + ", ".join(bad[:8]) + (" ..." if len(bad) > 8 else "") + ").")
+        lines[c] = [row[x] for x in v]
+    if "Ctrl" in lines:
+        lines["Ctrl"] = [row.get(int(x), x) if pd.notna(x) and x else 0
+                         for x in pd.to_numeric(lines["Ctrl"], errors="coerce")]
+    if list(num) != list(range(1, len(bus) + 1)):
+        notes.append("Bus numbers are kept in the Num column; branches refer to bus rows "
+                     f"1..{len(bus)} inside GridLens.")
+    name = str(cfg.get("Name") or name)
+    return dict(name=name, base=base, bus=bus.reset_index(drop=True),
+                lines=lines.reset_index(drop=True), notes=notes,
+                settings=dict(units=units, freq=float(cfg.get("Frequency (Hz)") or 50.0)))
