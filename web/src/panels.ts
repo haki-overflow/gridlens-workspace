@@ -345,7 +345,9 @@ function upsGroup(c: CaseData, i: number): HTMLElement {
   f.dataset.testid = "ups-hours";
   f.title = "A UPS (battery) or standby generator: how many hours it carries this bus's whole load when the supply "
     + "is lost. 0 = none. Only the reliability study uses it.";
-  body.append(row("Carries the load for", f, "h"), actionBtn("Reliability of supply", () => navigate("reliability")));
+  const acts = h("div", "pacts");
+  acts.append(actionBtn("Reliability of supply", () => navigate("reliability")));
+  body.append(row("Carries the load for", f, "h"), acts);
   return g;
 }
 

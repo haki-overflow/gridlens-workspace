@@ -1040,9 +1040,9 @@ registerDoc("canvas", (el) => {
           .append("title").text(`Switched bank at bus ${i + 1}`
             + (n === null || n === undefined ? "" : `: ${n} of ${of} steps in`));
       }
-      if (isUps(b)) {   // UPS / backup supply: a battery right of the middle; lit while it carries a dark bus
+      if (isUps(b)) {   // UPS / backup supply: a battery at the right end (left of a solar panel); lit while it carries a dark bus
         const on = dark.has(i + 1), hrs = Number(b.Ups);
-        const bx = X(x) + Math.max(0.55 * u, 8), bw = Math.max(0.3 * u, 6), bh = Math.max(0.2 * u, 4), by = yy + 0.5 * u;
+        const bx = xr - (isSolar(b) ? 1.1 : 0.45) * u, bw = Math.max(0.3 * u, 6), bh = Math.max(0.2 * u, 4), by = yy + 0.5 * u;
         const cls = `sym ups${on ? " on" : ""}`;
         gBus.append("path").attr("class", cls).attr("d", `M${bx},${yy}V${by}`);
         gBus.append("rect").attr("class", cls).attr("x", bx - bw / 2).attr("y", by).attr("width", bw).attr("height", bh);
