@@ -493,7 +493,7 @@ def to_pu(sbase, ref_bus, ref_kv, buses, lines, trafos):
 #           (total line charging), Rate in MVA, Tap and Shift unchanged
 # Zbase = kV_from^2 / Sbase, Ybase = 1 / Zbase, Pbase = Sbase.
 
-BUS_MW = ("Pg", "Qg", "Pd", "Qd", "Qmin", "Qmax", "Bs", "Gs", "Solar", "Bank")
+BUS_MW = ("Pg", "Qg", "Pd", "Qd", "Qmin", "Qmax", "Bs", "Gs", "Solar", "Bank", "Motor")
 
 
 def case_to_pu(bus, lines, sbase):
