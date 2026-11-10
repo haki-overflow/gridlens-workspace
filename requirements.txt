@@ -5,6 +5,7 @@ matplotlib
 plotly
 streamlit
 requests
+openpyxl
 pytest
 fastapi
 httpx

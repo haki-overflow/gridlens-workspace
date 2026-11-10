@@ -13,7 +13,7 @@ Built for Hacktoberfest, so everything must use open-weight models and open-sour
 - All quantities are **per unit**. Base MVA is a setting. Line `B` = total line charging susceptance (split B/2 at each end; on a tapped branch the From half sits behind the tap, Yff = (y + jB/2)/a², as in MATPOWER, since v2.6).
 - Do NOT change solver logic unless explicitly asked. Refactors are move-only; verify with a comparison script that old and new outputs match exactly.
 - Keep code short and readable. Small functions, one job per module, easy to debug.
-- Use only: numpy, scipy (sparse matrices, v2 engine), pandas, matplotlib, plotly, streamlit, requests, pytest, fastapi, httpx, uvicorn. Ask before adding a dependency.
+- Use only: numpy, scipy (sparse matrices, v2 engine), pandas, matplotlib, plotly, streamlit, requests, openpyxl (Excel template, v3.6, user OK 2026-11-10), pytest, fastapi, httpx, uvicorn. Ask before adding a dependency.
 - Fix bugs in the module that owns them. Do not patch around them in callers.
 
 ## Layout (v1.3: few files, each with one job)
