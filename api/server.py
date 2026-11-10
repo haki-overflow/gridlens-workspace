@@ -16,12 +16,15 @@ import numpy as np
 import pandas as pd
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import base64
+
 import cascade as cascade_study
 import controls
+import excel
 import gridcore
 import figures
 import formats
@@ -133,8 +136,10 @@ class TLineIn(BaseModel):
 
 class ImportIn(BaseModel):
     filename: str = Field(..., description="decides the reader: .m (MATPOWER), "
-                          ".cdf / .txt (IEEE common format), .csv (GridLens templates)")
-    text: str
+                          ".cdf / .txt (IEEE common format), .csv (GridLens templates), "
+                          ".xlsx (GridLens Excel template: send it base64 in data)")
+    text: str = ""
+    data: Optional[str] = Field(None, description="the file's bytes, base64 (.xlsx)")
     lines_text: Optional[str] = Field(None, description="the line CSV, for CSV imports")
 
 
@@ -275,13 +280,47 @@ def case(name: str):
 
 @app.post("/api/import")
 def import_case(body: ImportIn):
-    """A case file -> a GridLens case (per unit, taps and shunts on)."""
-    c = _guard(lambda: formats.read_case(body.filename, body.text, body.lines_text), "Import")
-    settings = Settings(base=c["base"], taps=True, shunts=True).model_dump()
+    """A case file -> a GridLens case (per unit, taps and shunts on; an Excel
+    template keeps the units and frequency of its Settings sheet)."""
+    if body.filename.lower().endswith(".xlsx"):
+        def read():
+            if not body.data:
+                raise ValueError("send the .xlsx bytes base64 in data.")
+            return excel.read(base64.b64decode(body.data), body.filename.rsplit(".", 1)[0])
+        c = _guard(read, "Import")
+    else:
+        c = _guard(lambda: formats.read_case(body.filename, body.text, body.lines_text), "Import")
+    settings = Settings(base=c["base"], taps=True, shunts=True, **c.get("settings", {})).model_dump()
     b, l, probs, notes = _guard(lambda: gridcore.prep_case(c["bus"], c["lines"], settings),
                                 "Validation")
     return {"name": c["name"], "bus": to_json(c["bus"]), "lines": to_json(c["lines"]),
             "settings": settings, "notes": c["notes"] + notes, "problems": probs}
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _xlsx(data, filename):
+    return Response(data, media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/template.xlsx")
+def template_xlsx():
+    """The Excel case template (excel.py), filled with the 5-bus demo as an
+    example: Settings, Buses, Branches and a Read me sheet. Fill it in and
+    open it with /api/import (or File > Open in the workspace)."""
+    return _xlsx(excel.template(), "gridlens-template.xlsx")
+
+
+@app.post("/api/export.xlsx")
+def export_xlsx(case: Case):
+    """The case as an Excel template, to edit in Excel and open again."""
+    data = _guard(lambda: excel.template(dict(
+        name=case.name, bus=case.bus, lines=case.lines, settings=case.settings.model_dump())),
+        "Excel export")
+    stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in (case.name or "case"))
+    return _xlsx(data, f"{stem}.xlsx")
 
 
 @app.post("/api/validate")
