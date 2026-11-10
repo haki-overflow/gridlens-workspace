@@ -2,10 +2,10 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, DAY_STEP, FAULT_KINDS, NEW_LINE, NEW_TRAFO, SC_KV, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
+  ApiError, DAY_STEP, FAULT_KINDS, MOTOR_DIP, MOTOR_SIZE, MOTOR_VMIN, NEW_LINE, NEW_TRAFO, SC_KV, STARTERS, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
   daySeries, delBus, delLine, editBus, faultAnswer, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onFault,
-  onLive, placeFault, post, report, setFaultKind, setHour, setState, subscribe, toggleBreaker,
-  type CaseData, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
+  motorAnswer, onLive, onMotor, placeFault, post, report, setFaultKind, setHour, setState, startMotor, subscribe,
+  toggleBreaker, type CaseData, type MotorAns, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
 import { h, isTyping } from "./ui";
@@ -18,8 +18,8 @@ import { h, isTyping } from "./ui";
 // minutes on a big case and shows its progress in a chip); bus colours
 // from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
-// Transformer (T), Generator (G), Load (D), Solar (S), Capacitor (C), Fault (F),
-// Delete (Del); Esc = Select.
+// Transformer (T), Generator (G), Load (D), Solar (S), Capacitor (C), Motor (M),
+// Fault (F), Delete (Del); Esc = Select.
 // Every branch has a breaker at each end (a small square, drawn once the
 // zoom shows values): a click with the Select tool opens or closes it.
 //
@@ -32,8 +32,8 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "fault" | "delete";
+interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank" | "motor"; i: number; breaker?: boolean }
+type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "motor" | "fault" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -51,11 +51,14 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "bank", label: "Capacitor", key: "C",
     hint: "Click a PQ bus to add a switched capacitor bank (0.2 pu in 4 steps): in live mode it switches "
       + "itself in below 0.98 pu and out above 1.02 pu." },
+  { id: "motor", label: "Motor", key: "M",
+    hint: "Click a bus to put an induction motor there (0.05 pu, started direct on line) and start it: the diagram "
+      + "shows the voltage dip while it starts. Click the same bus again to stop showing the start." },
   { id: "fault", label: "Fault", key: "F",
     hint: "Click a bus to put a short circuit there, click it again to clear it. IEC 60909, largest currents, "
       + "loads left out; not checked against IEC TR 60909-4." },
   { id: "delete", label: "Delete", key: "Del",
-    hint: "Click a bus, line, generator, load, solar or capacitor to remove it." },
+    hint: "Click a bus, line, generator, load, solar, capacitor or motor to remove it." },
 ];
 
 const BAND = (v: number, lo: number, hi: number) =>
@@ -77,6 +80,7 @@ const isGen = (b: Rec) => b.Type === "Slack" || b.Type === "PV";
 const isLoad = (b: Rec) => (Number(b.Pd) || 0) !== 0 || (Number(b.Qd) || 0) !== 0;
 const isSolar = (b: Rec) => (Number(b.Solar) || 0) > 0;
 const isBank = (b: Rec) => (Number(b.Bank) || 0) !== 0;
+const isMotor = (b: Rec) => (Number(b.Motor) || 0) > 0;
 const DEFAULT_W = 3;
 
 /** x, y of every bus are usable as raw diagram units (not grid cells). */
@@ -160,6 +164,7 @@ const DOT_SLOW = 6;     // px/s added for any flow, so its direction can be read
 const DOT_MAX = 6000;   // dots on screen at most: the gap grows beyond it
 const ARROW_GAP = 3;    // reduced motion: one arrow per this many dot gaps
 const STEP_MS = 1100;   // cascade playback: time each step stays on screen
+const MOTOR_MS = 1200;  // motor start: how long "before" stays on screen before the start
 
 /** The point d px along a pixel polyline (x, y, x, y, ...) from its start. */
 function along(pts: number[], d: number): Pt {
@@ -559,6 +564,21 @@ registerDoc("canvas", (el) => {
   fchKind.addEventListener("change", () => setFaultKind(fchKind.value));
   fchKind.addEventListener("click", (e) => e.stopPropagation());
   fch.append(fchText, fchKind, chipBtn("Clear", "Take the short circuit away", "fault-clear", () => placeFault(null)));
+  // motor start: before / starting / running, what the start does, Replay and Clear
+  const mch = h("div", "cascade-chip fault-chip motor-chip");
+  mch.hidden = true;
+  mch.setAttribute("aria-live", "polite");
+  mch.dataset.testid = "motor";
+  const mchText = h("span", "ctext");
+  const mchStages = (["Before", "Starting", "Running"] as const).map((label, k) => {
+    const b = chipBtn(label, k === 0 ? "The network before the start, the motor off"
+      : k === 1 ? "The moment the motor starts: at standstill it draws its locked-rotor current"
+        : "The motor running at its rated output", `motor-stage-${k}`, () => showStage(k));
+    b.setAttribute("aria-pressed", "false");
+    return b;
+  });
+  mch.append(mchText, ...mchStages, chipBtn("Replay", "Start the motor again", "motor-replay", () => playStart()),
+    chipBtn("Clear", "Stop showing the motor start", "motor-clear", () => startMotor(null)));
   chips.append(chip, warn, liveChip, lay);
 
   // Cascade playback. A live answer with a cascade shows its last step at
@@ -613,11 +633,40 @@ registerDoc("canvas", (el) => {
     casTick();
     schedule();
   }
+  // Motor start playback: a new start shows "before" for MOTOR_MS, then the
+  // moment it starts (held while Pause is on); the stage buttons pick one.
+  let mStage = 1, mTimer = 0, mPlayed: unknown = null;   // the State.motor the start was played for
+  const showStage = (k: number) => {
+    clearTimeout(mTimer);
+    mStage = k;
+    schedule();
+  };
+  const playStart = () => {
+    clearTimeout(mTimer);
+    if (calm.matches) return showStage(1);
+    mStage = 0;
+    const go = () => {
+      mTimer = window.setTimeout(() => {
+        if (getState().paused) return go();
+        showStage(1);
+      }, MOTOR_MS);
+    };
+    go();
+    schedule();
+  };
+  const syncMotor = (a: MotorAns | null) => {
+    const m = getState().motor;
+    if (!a || a.problems || !m) return;
+    if (m !== mPlayed) {   // a new start (not an edit of the case while one is shown)
+      mPlayed = m;
+      playStart();
+    }
+  };
   const hint = h("div", "canvas-hint");
   hint.setAttribute("aria-live", "polite");
   const top = h("div", "canvas-top");   // tools on the right, chips left of them (or below)
   top.append(tools, chips);
-  wrap.append(top, hint, part, cas, fch);   // the cascade chip has its own line, above the hint
+  wrap.append(top, hint, part, cas, fch, mch);   // the cascade chip has its own line, above the hint
 
   function setTool(id: Tool): void {
     tool = id;
@@ -725,7 +774,7 @@ registerDoc("canvas", (el) => {
     if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
       dots.set([], 0, false, false);
-      cas.hidden = fch.hidden = true;
+      cas.hidden = fch.hidden = mch.hidden = true;
       return;
     }
     const G = geo(c);
@@ -742,13 +791,22 @@ registerDoc("canvas", (el) => {
     const flt = fa && !fa.problems && fa.bus === fault!.bus + 1 && fa.kind === fault!.kind
       && fa.voltages.length === c.bus.length && fa.branches.length === c.lines.length ? fa : null;
     drawFault(fault, fa, flt);
-    const fresh = !fault && s.results && caseSig(c) === s.solvedSig ? s.results : null;
+    // a motor start replaces it too: the stage on screen, once it is this start's answer for this case
+    const motor = !fault && s.motor && s.motor.bus < c.bus.length ? s.motor : null;
+    const ma = motor ? motorAnswer() : null;
+    const mot = ma && !ma.problems && ma.bus === motor!.bus + 1 && ma.dip.length === c.bus.length ? ma : null;
+    const mst = mot?.stages[mStage];
+    const mrun = mst?.ok && mst.res!.length === c.bus.length && mst.flows!.length === c.lines.length
+      ? { res: mst.res!, flows: mst.flows!, loading: mst.loading!, controls: mst.controls } : null;
+    const starting = !!mrun && mStage === 1;
+    drawMotor(c, motor, ma, mot);
+    const fresh = !fault && !motor && s.results && caseSig(c) === s.solvedSig ? s.results : null;
     const sel = s.selection;
     const od = fresh && s.outage !== null && outageData && outageData.k === s.outage
       && outageData.sig === s.solvedSig ? outageData : null;
     // live mode: the answer to the latest edit, as long as its rows are this
     // case's rows (an answer still on its way keeps the one before it on screen)
-    const ans = s.live && !fault ? liveAnswer() : null;
+    const ans = s.live && !fault && !motor ? liveAnswer() : null;
     const fits = !!ans && ans.res.length === c.bus.length && ans.flows.length === c.lines.length;
     const live = fits && ans!.ok && !od ? ans : null;
     liveChip.hidden = !(fits && !ans!.ok);
@@ -756,16 +814,16 @@ registerDoc("canvas", (el) => {
     const steps = live && live === casFor ? live.cascade!.steps : null;
     const at = steps ? Math.min(casAt, steps.length - 1) : 0;
     const step = steps ? steps[at]! : null;
-    const now = step ?? live;                                   // res, flows, loading on screen
+    const now = mrun ?? step ?? live;                           // res, flows, loading on screen
     const relay = new Set(steps ? steps.slice(1, at + 1).map((x) => x.trip!) : []);   // tripped on overload
     const going = steps && at < steps.length - 1 ? steps[at + 1]!.trip : null;         // the next to trip
     const dark = new Set(step ? step.dead : []);
-    const ctl = (step ?? live)?.controls;   // tap changers and banks as they stand on screen
+    const ctl = (mrun ?? step ?? live)?.controls;   // tap changers and banks as they stand on screen
     drawCascade(c, steps, at);
     const resRows = od ? od.res : now ? now.res : fresh?.res;
     const flowRows = od ? od.flows : now ? now.flows : fresh?.flows;
-    const vlo = live ? c.settings.vmin : fresh?.vmin ?? 0, vhi = live ? c.settings.vmax : fresh?.vmax ?? 0;
-    const base = live ? live.base : fresh?.base ?? 0;
+    const vlo = live || mrun ? c.settings.vmin : fresh?.vmin ?? 0, vhi = live || mrun ? c.settings.vmax : fresh?.vmax ?? 0;
+    const base = live ? live.base : mrun ? mot!.base : fresh?.base ?? 0;
     if (fresh && s.outage !== null) {
       const l = c.lines[s.outage];
       const cut = od?.cut.length ? ` - bus ${od.cut.join(", ")} cut off (${od.lost.toFixed(1)} MW of load lost)` : "";
@@ -844,8 +902,12 @@ registerDoc("canvas", (el) => {
       // short circuit: the share of its voltage the bus keeps (the lowest phase)
       const fv = flt?.voltages[i];
       const kept = fv ? 100 * Math.min(Number(fv.Va), Number(fv.Vb), Number(fv.Vc)) : NaN;
+      // motor starting: how far the bus dips (red past the limits motors.py checks, amber from 3 %)
+      const dip = starting ? mot!.dip[i] ?? NaN : NaN;
+      const sunk = i === motor?.bus ? v < MOTOR_VMIN : dip > MOTOR_DIP;
       const colour = fv ? (kept < 50 ? "var(--red)" : kept < 90 ? "var(--amber)" : "var(--text)")
-        : Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
+        : starting && Number.isFinite(v) && (sunk || dip >= 3) ? (sunk ? "var(--red)" : "var(--amber)")
+          : Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
       const isSel = sel?.kind === "bus" && sel.index === i;
       gBus.append("line").attr("class", "bar-line").attr("x1", xl).attr("x2", xr)
         .attr("y1", yy).attr("y2", yy)
@@ -853,6 +915,7 @@ registerDoc("canvas", (el) => {
       const hit = gBus.append("rect").attr("class", "bus-hit").attr("data-hit", `bus:${i}`)
         .attr("x", xl - 3).attr("y", yy - 8).attr("width", xr - xl + 6).attr("height", 16);
       hit.append("title").text(fv ? `Bus ${i + 1} keeps ${kept.toFixed(0)} % of its voltage during the short circuit`
+        : starting && Number.isFinite(dip) ? `Bus ${i + 1}: ${v.toFixed(3)} pu while the motor starts, a dip of ${dip.toFixed(1)} %`
         : tool === "select" ? `Bus ${i + 1} - drag to move` : `Bus ${i + 1}`);
       if (fault?.bus === i) {   // the bolt strikes the left end of the bar, clear of the label
         const b = Math.max(Math.min(1.2 * u, 34), 22);
@@ -918,9 +981,26 @@ registerDoc("canvas", (el) => {
           .append("title").text(`Switched bank at bus ${i + 1}`
             + (n === null || n === undefined ? "" : `: ${n} of ${of} steps in`));
       }
+      if (isMotor(b)) {   // induction motor: a circle with M hanging under the bar, left of the middle
+        const r = Math.max(0.22 * u, 4), mx = X(x) - Math.max(0.55 * u, 8), my = yy + Math.max(1.3 * u, 14) + r;   // under the load's label
+        const cls = `sym motor${i === motor?.bus ? " on" : ""}`;
+        gBus.append("line").attr("class", cls).attr("x1", mx).attr("x2", mx).attr("y1", yy).attr("y2", my - r);
+        gBus.append("circle").attr("class", cls).attr("cx", mx).attr("cy", my).attr("r", r);
+        if (u >= 16) gText.append("text").attr("class", "sym-label").attr("x", mx).attr("y", my)
+          .attr("text-anchor", "middle").attr("dominant-baseline", "central").text("M");
+        const st = STARTERS.find(([id]) => id === (String(b.Starter ?? "") || "DOL"))?.[1] ?? String(b.Starter);
+        const size = Number(b.Motor) * (c.settings.units === "actual" ? 1 : c.settings.base);
+        gBus.append("rect").attr("class", "sym-hit").attr("data-hit", `motor:${i}`)
+          .attr("x", mx - Math.max(r, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(r, 6))
+          .attr("height", Math.max(my + r - yy - 8, 10))
+          .append("title").text(`Motor at bus ${i + 1}: ${size.toFixed(1)} MW, ${st.toLowerCase()}`
+            + `${i === motor?.bus ? "" : ". The Motor tool (M) starts it."}`);
+      }
+      const dipText = starting && Number.isFinite(dip) && dip >= 1 ? `  -${dip.toFixed(1)} %` : "";
       gText.append("text").attr("class", "bus-label").attr("x", xl + 2).attr("y", yy - 7)
-        .attr("style", fv && kept < 90 ? `fill: ${colour}` : null)
-        .text(fv && values ? `${i + 1}  ${kept.toFixed(0)} %` : Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}` : `${i + 1}`);
+        .attr("style", (fv && kept < 90) || dipText ? `fill: ${colour}` : null)
+        .text(fv && values ? `${i + 1}  ${kept.toFixed(0)} %`
+          : Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}${dipText}` : `${i + 1}`);
       if (s.view.angles && res && values) {
         gText.append("text").attr("class", "angle-label").attr("x", xl + 0.9 * u).attr("y", yy + 15)
           .text(`${Number(res["Angle (deg)"]).toFixed(2)}°`);
@@ -956,11 +1036,11 @@ registerDoc("canvas", (el) => {
     if (flt) {
       const top = Math.max(...amps, 1e-12);
       carry = flt.branches.map((r, k) => ({ dir: Number(r.Dir) || 0, share: amps[k]! / top, over: true }));
-    } else if (live && now) {
+    } else if ((live || mrun) && now) {
       const pmax = now.flows.reduce((m, f) => Math.max(m, Math.abs(Number(f.P_ij)) || 0), 0);
       carry = now.flows.map((f, k) => {
         const P = Number(f.P_ij), rate = num(c.lines[k]?.Rate);
-        return { dir: P > 1e-9 ? 1 : P < -1e-9 ? -1 : 0, share: rate > 0 ? Math.abs(P) * live.base / rate : Math.abs(P) / pmax,
+        return { dir: P > 1e-9 ? 1 : P < -1e-9 ? -1 : 0, share: rate > 0 ? Math.abs(P) * base / rate : Math.abs(P) / pmax,
           over: (now.loading[k] ?? 0) >= 100 };
       });
     }
@@ -974,6 +1054,46 @@ registerDoc("canvas", (el) => {
 
   /** kA as written on the diagram: 3.95, 12.4, 103. */
   const kA = (v: number) => v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2);
+
+  /** The motor-start chip: the stage on screen and what it shows, the verdict. */
+  function drawMotor(c: CaseData, motor: State["motor"], ma: MotorAns | null, mot: MotorAns | null): void {
+    mch.hidden = !motor;
+    if (!motor) return;
+    mchStages.forEach((b, k) => {
+      b.classList.toggle("on", k === mStage);
+      b.setAttribute("aria-pressed", String(k === mStage));
+    });
+    const i = motor.bus, b = c.bus[i]!;
+    const st = STARTERS.find(([id]) => id === (String(b.Starter ?? "") || "DOL"))?.[1] ?? String(b.Starter);
+    const bad = !!ma?.problems;
+    let text = `Motor at bus ${i + 1} · working it out...`;
+    if (bad) text = `Motor start: ${ma!.problems![0] ?? "the data is not complete"}`;
+    else if (mot) {
+      const head = `Motor at bus ${i + 1} (${mot.motor_mw.toFixed(1)} MW, ${st.toLowerCase()})`;
+      const sg = mot.stages[mStage]!;
+      const vb = (v: number | null) => (v === null ? "no solution" : `bus ${i + 1} ${v.toFixed(3)} pu`);
+      const parts = [head];
+      if (mStage === 0) parts.push("before: off", vb(mot.v_before));
+      else if (mStage === 2) parts.push("running", vb(mot.v_running));
+      else if (!sg.ok) parts.push("starting: no solution (voltage collapse)");
+      else {
+        parts.push(`starting: ${vb(mot.v_starting)}, dip ${(mot.dip[i] ?? 0).toFixed(1)} %`,
+          `current ${kA(mot.start_ka!)} kA (${(mot.start_ka! / mot.rated_ka).toFixed(1)} x rated)`,
+          `torque ${mot.torque!.toFixed(0)} % of rated`);
+        if (mot.worst !== null && mot.worst_dip !== null) parts.push(`next deepest bus ${mot.worst} -${mot.worst_dip.toFixed(1)} %`);
+      }
+      parts.push(mot.verdict === "ok" ? "starts" : mot.verdict === "deep" ? "too deep" : "does not start");
+      text = parts.join(" · ");
+    }
+    mchText.textContent = text;
+    mch.title = bad ? ma!.problems!.join("\n")
+      : [text, ...(mot ? [mot.words] : []), "Three load flows: before (the motor off), starting (at standstill it is a fixed "
+        + "impedance drawing about 6 x its rated current at power factor 0.3; tap changers and banks held) and running. "
+        + `Limits: the motor's bus keeps ${MOTOR_VMIN.toFixed(2)} pu, no other bus dips more than ${MOTOR_DIP} %. `
+        + "The case as entered (not the hour of the day); no run-up time.", ...(mot?.notes ?? [])].join("\n");
+    mch.classList.toggle("bad", bad || (!!mot && mot.verdict !== "ok"));
+    mch.classList.toggle("up", !part.hidden);
+  }
 
   /** The short-circuit chip: the currents at the fault (IEC 60909 names), the fault type, Clear. */
   function drawFault(fault: State["fault"], fa: ReturnType<typeof faultAnswer>,
@@ -1129,6 +1249,7 @@ registerDoc("canvas", (el) => {
     else if (hit.kind === "gen") editBus(p, hit.i, { Type: "PQ", Pg: 0 });
     else if (hit.kind === "solar") editBus(p, hit.i, { Solar: 0 });
     else if (hit.kind === "bank") editBus(p, hit.i, { Bank: 0 });
+    else if (hit.kind === "motor") editBus(p, hit.i, { Motor: 0 }, getState().motor?.bus === hit.i ? { motor: null } : {});
     else editBus(p, hit.i, { Pd: 0, Qd: 0 });
   };
 
@@ -1163,6 +1284,18 @@ registerDoc("canvas", (el) => {
         setState({ selection: { kind: "bus", index: hit.i } });
         if (b.Type !== "PQ") log("warn", `Bus ${hit.i + 1} is a ${String(b.Type)} bus: its generator holds the voltage, `
           + "so a switched bank there would never act. Put it on a PQ bus.");
+      }
+    } else if (tool === "motor") {   // a motor on that bus (if none yet) and its start; the same bus again stops showing it
+      if (hit && onBus) {
+        const sel = { selection: { kind: "bus", index: hit.i } as Selection };
+        if (!isMotor(c.bus[hit.i]!)) {   // 0.05 pu, as MW where the case is in actual units
+          editBus(placed(c), hit.i, { Motor: c.settings.units === "actual" ? MOTOR_SIZE * c.settings.base : MOTOR_SIZE },
+            { ...sel, motor: { bus: hit.i }, fault: null });
+        } else if (getState().motor?.bus === hit.i) startMotor(null);
+        else {
+          setState(sel);
+          startMotor(hit.i);
+        }
       }
     } else if (tool === "fault") {   // a short circuit at that bus; the same bus again clears it
       if (hit && onBus) placeFault(getState().fault?.bus === hit.i ? null : hit.i);
@@ -1327,6 +1460,7 @@ registerDoc("canvas", (el) => {
   subscribe(onState);
   onLive((a) => { syncCascade(a); schedule(); });
   onFault(schedule);
+  onMotor((a) => { syncMotor(a); schedule(); });
   syncCascade(liveAnswer());
   onState(getState());
 });

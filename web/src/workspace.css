@@ -410,6 +410,10 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .trafo-sym.ultc { fill: none; }
 .sym.bank { stroke: var(--c1); }
 .sym.bank.off { stroke: var(--muted); }
+/* ---- motor starting ---------------------------------------------------------- */
+.sym.motor { stroke: var(--c4); }
+.sym.motor.on { stroke: var(--c2); stroke-width: 2px; }
+.cascade-chip .cbtn.on { background: var(--sel); color: var(--sel-text); }
 
 /* ---- drawing tools ------------------------------------------------------------ */
 .canvas-hint { position: absolute; left: 8px; bottom: 6px; z-index: 2; padding: 2px 8px; font-size: 11.5px;
