@@ -102,3 +102,36 @@ def test_empty_rows_are_skipped_and_types_are_tidied():
         wb["Buses"].cell(4, 3, "pv")
     c = excel.read(workbook(edit))
     assert len(c["bus"]) == 5 and c["bus"]["Type"][1] == "PV"
+
+
+# ------------------------------------------------------------------- API
+import base64  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from api.server import app  # noqa: E402
+
+client = TestClient(app)
+
+
+def test_api_template_export_and_import_round_trip():
+    r = client.get("/api/template.xlsx")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxml")
+    assert "gridlens-template.xlsx" in r.headers["content-disposition"]
+    case = client.get("/api/case/IEEE 14-bus").json()
+    case["settings"]["freq"] = 60.0
+    x = client.post("/api/export.xlsx", json=case)
+    assert x.status_code == 200 and 'filename="IEEE_14-bus.xlsx"' in x.headers["content-disposition"]
+    back = client.post("/api/import", json={"filename": "IEEE_14-bus.xlsx",
+                                            "data": base64.b64encode(x.content).decode()}).json()
+    assert back["problems"] == [] and back["name"] == "IEEE 14-bus"
+    assert back["settings"]["freq"] == 60.0 and back["settings"]["taps"]
+    assert len(back["bus"]) == len(case["bus"]) and len(back["lines"]) == len(case["lines"])
+    a = client.post("/api/loadflow", json={**case, "settings": back["settings"]}).json()["res"]
+    b = client.post("/api/loadflow", json={**back, "settings": back["settings"]}).json()["res"]
+    assert a == b
+
+
+def test_api_bad_workbook_is_a_422():
+    r = client.post("/api/import", json={"filename": "x.xlsx", "data": base64.b64encode(b"nope").decode()})
+    assert r.status_code == 422 and "not an Excel workbook" in r.json()["problems"][0]
