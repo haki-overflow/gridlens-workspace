@@ -756,6 +756,88 @@ def dclink(b, bad):
     ctx.close()
 
 
+def reliab(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    label = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    # a cable from bus 2 to bus 30: a library type for the bus's kV fills R, X, B, Rate
+    pg.keyboard.press("e")
+    a, c = centre(pg, '[data-hit="bus:1"]'), centre(pg, '[data-hit="bus:29"]')
+    pg.mouse.move(*a)
+    pg.mouse.down()
+    pg.mouse.move(*c, steps=8)
+    pg.mouse.up()
+    pg.wait_for_selector(".branch.cable")
+    r2 = state(pg, "case.lines[41].R")
+    need(state(pg, "case.lines[41].Kind") == "cable" and state(pg, "case.lines[41].Cable") == "132 kV 1-core 1000 mm2"
+         and state(pg, "case.lines[41].Km") == 2 and state(pg, "case.lines[41].Rate") > 200,
+         f"Cable tool: {state(pg, 'case.lines[41].Cable')}, R {r2}", bad)
+    pg.wait_for_selector("[data-testid=cable-km]")
+    pg.fill("[data-testid=cable-km]", "5")
+    pg.press("[data-testid=cable-km]", "Enter")
+    pg.wait_for_function(f"{STATE}.case.lines[41].Km === 5")
+    need(abs(state(pg, "case.lines[41].R") / r2 - 2.5) < 1e-9, "Cable length 5 km: R x 2.5", bad)
+    pg.keyboard.press("Control+z")
+    pg.keyboard.press("Control+z")
+    pg.wait_for_function(f"{STATE}.case.lines.length === 41")
+    # the reliability page
+    pg.locator(".flow-list > *", has_text="Power quality").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Reliability of supply").first.click()
+    body = pg.locator("[data-testid=rel-body]")
+    body.locator(".headline").first.wait_for(timeout=30000)
+    head = body.locator(".headline").first.inner_text()
+    need("of 41 branch outages leave buses without supply" in head and body.locator("svg.chart").count() == 1,
+         "Reliability page: " + head, bad)
+    card = lambda: float(body.locator(".card").first.inner_text().split("\n")[1].split()[0])
+    ens = card()
+    need(not scrolls(pg), "Reliability page does not scroll", bad)
+    # a UPS at bus 26 (radial behind 25-26)
+    pg.locator(".flow-list > *", has_text="Network").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.keyboard.press("Escape")
+    pg.locator('[data-hit="bus:25"]').click()
+    pg.locator("summary", has_text="Backup supply (UPS)").click()
+    pg.fill("[data-testid=ups-hours]", "24")
+    pg.press("[data-testid=ups-hours]", "Enter")
+    pg.wait_for_selector(".sym.ups", state="attached")
+    need(state(pg, "case.bus[25].Ups") == 24, "UPS 24 h at bus 26", bad)
+    pg.locator(".flow-list > *", has_text="Power quality").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Reliability of supply").first.click()
+    for _ in range(60):
+        pg.wait_for_timeout(500)
+        if body.locator(".headline").count() and card() < ens:
+            break
+    need(card() < ens, f"the UPS lowers the energy not supplied: {ens} -> {card()} MWh/yr", bad)
+    # breaker of 25-26 open: bus 26 dark, its UPS carries it
+    pg.locator(".flow-list > *", has_text="Network").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.locator('[data-hit="branch:33"]').first.click()
+    pg.click("[data-testid=breaker]")
+    pg.wait_for_selector(".sym.ups.on", state="attached")
+    need(pg.locator(".angle-label", has_text="on UPS (24 h)").count() == 1, "Bus 26 dark: on UPS", bad)
+    pg.click("[data-testid=breaker]")
+    pg.wait_for_function("document.querySelectorAll('.sym.ups.on').length === 0")
+    pg.locator(".flow-list > *", has_text="Network").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Data tables").first.click()
+    pg.locator(".subtabs button", has_text="Backup supply").click()
+    pg.wait_for_selector('[data-t="ups"][data-r="25"][data-c="Ups"]')
+    need(pg.locator(".subpane.on table.grid tr").count() == 2, "Data tables: Backup supply lists bus 26", bad)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.locator(".ctool", has_text="Delete").click()
+    pg.locator('[data-hit="ups:25"]').click()
+    pg.wait_for_function("document.querySelectorAll('.sym.ups').length === 0")
+    need(state(pg, "case.bus[25].Ups") is None and state(pg, "case.bus[25].Pd") == 0.035,
+         "Delete: the UPS is gone, the load stays", bad)
+    need(not scrolls(pg), "Reliability: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -773,6 +855,7 @@ def main() -> int:
         motor(b, bad)
         harm(b, bad)
         dclink(b, bad)
+        reliab(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
