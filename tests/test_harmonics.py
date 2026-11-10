@@ -281,6 +281,11 @@ def test_api_harmonics_scan_and_nominal_voltage():
     assert j["buses"][0]["Limit (%)"] == 5 and j["buses"][0]["kV"] == 11
     s = j["scan"]
     assert len(s["h"]) == len(s["z_ohm"]) == 491 and "bus 26" in s["words"].lower()
+    auto = client.post("/api/harmonics", json={"case": case, "scan": 0, "kv": 11}).json()
+    assert auto["scan"]["bus"] == auto["summary"]["worst_bus"] == 26 and s["bus"] == 26
+    assert auto["scan"]["z_ohm"] == s["z_ohm"]
+    none = client.post("/api/harmonics", json={"case": api_case30(), "scan": 0}).json()
+    assert none["scan"]["bus"] == 1
 
 
 def test_api_harmonics_without_a_converter():

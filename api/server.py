@@ -103,7 +103,8 @@ class MotorIn(BaseModel):
 class HarmIn(BaseModel):
     case: Case
     kv: float = Field(33.0, description="Nominal kV of the buses that have none (limits, A)")
-    scan: Optional[int] = Field(None, description="Bus (row, 1-based) for a frequency scan")
+    scan: Optional[int] = Field(None, description="Bus (row, 1-based) for a frequency scan; 0 = "
+                                "the most distorted bus (bus 1 without converters)")
 
 
 class SeqFaultIn(BaseModel):
@@ -699,13 +700,13 @@ def harmonic_study(body: HarmIn, soft: bool = False):
     branches: A per branch (i_rms, ih per order, i1 at 50 / 60 Hz) and the
     way the harmonic power flows (dir, dir_h); converters; summary (verdict
     "none", "ok" or "over", words). scan: also the impedance against the
-    order at that bus (h, z_ohm, peaks = resonances). ?soft=true as
+    order at that bus (bus, h, z_ohm, peaks = resonances). ?soft=true as
     /api/loadflow."""
     case, base = body.case, body.case.settings.base
     try:
         b0, _, notes = _prep(case)
         probs = harmonics.check(b0)
-        if body.scan is not None and not 1 <= body.scan <= len(b0):
+        if body.scan is not None and not 0 <= body.scan <= len(b0):
             probs.append(f"Harmonics: there is no bus {body.scan}.")
         if probs:
             raise Problems(probs, notes)
@@ -715,8 +716,11 @@ def harmonic_study(body: HarmIn, soft: bool = False):
                             f"{case.settings.freq:g} Hz answer to start from."], notes)
         kv = _bus_kv(b, body.kv)
         out = _guard(lambda: harmonics.study(b, l, res, base, kv), "Harmonics")
-        scan = None if body.scan is None else _guard(
-            lambda: harmonics.scan(b, l, res, base, kv, body.scan - 1), "Harmonics")
+        scan = None
+        if body.scan is not None:
+            at = (body.scan or out["summary"]["worst_bus"] or 1) - 1
+            scan = {"bus": at + 1, **_guard(
+                lambda: harmonics.scan(b, l, res, base, kv, at), "Harmonics")}
     except Problems as e:
         if not soft:
             raise
