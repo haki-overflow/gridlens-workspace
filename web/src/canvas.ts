@@ -2,9 +2,10 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, closeBreakers, delBus, delLine, editBus, getState,
-  isOpen, jobRun, jobText, liveAnswer, log, onLive, post, report, setState, subscribe, toggleBreaker,
-  type CaseData, type CascadeStep, type Live, type Rec, type Selection, type State,
+  ApiError, DAY_STEP, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, clock, closeBreakers, daySeries, delBus,
+  delLine, editBus, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onLive, post, report, setHour, setState,
+  subscribe, toggleBreaker,
+  type CaseData, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
 import { h, isTyping } from "./ui";
@@ -17,7 +18,7 @@ import { h, isTyping } from "./ui";
 // minutes on a big case and shows its progress in a chip); bus colours
 // from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
-// Transformer (T), Generator (G), Load (D), Delete (Del); Esc = Select.
+// Transformer (T), Generator (G), Load (D), Solar (S), Delete (Del); Esc = Select.
 // Every branch has a breaker at each end (a small square, drawn once the
 // zoom shows values): a click with the Select tool opens or closes it.
 //
@@ -30,8 +31,8 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "delete";
+interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar"; i: number; breaker?: boolean }
+type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -44,7 +45,9 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "gen", label: "Generator", key: "G",
     hint: "Click a bus to add a generator: Slack if the case has none, otherwise PV (Pg 0.5, V 1.0 pu)." },
   { id: "load", label: "Load", key: "D", hint: "Click a bus to add a load (Pd 0.5, Qd 0.2 pu)." },
-  { id: "delete", label: "Delete", key: "Del", hint: "Click a bus, line, generator or load to remove it." },
+  { id: "solar", label: "Solar", key: "S",
+    hint: "Click a bus to add solar panels (peak 0.2 pu). Turn on Day in the toolbar to see them follow the sun." },
+  { id: "delete", label: "Delete", key: "Del", hint: "Click a bus, line, generator, load or solar to remove it." },
 ];
 
 const BAND = (v: number, lo: number, hi: number) =>
@@ -64,6 +67,7 @@ const snap = (v: number) => Math.round(v * 2) / 2;
 const stored = (v: number) => snap(v) + 0.001;
 const isGen = (b: Rec) => b.Type === "Slack" || b.Type === "PV";
 const isLoad = (b: Rec) => (Number(b.Pd) || 0) !== 0 || (Number(b.Qd) || 0) !== 0;
+const isSolar = (b: Rec) => (Number(b.Solar) || 0) > 0;
 const DEFAULT_W = 3;
 
 /** x, y of every bus are usable as raw diagram units (not grid cells). */
@@ -249,9 +253,166 @@ function flowDots(wrap: HTMLElement) {
   };
 }
 
+// ---- day bar -----------------------------------------------------------
+
+// The 24 h day (Day in the toolbar): a bar under the diagram with Play, the
+// clock, what the grid carries at that moment and a strip chart of the day's
+// load and solar. The hour slider lies over the chart, so dragging along the
+// chart moves the clock; the diagram then shows the load flow of that moment.
+// Marks along the top of the chart say when something is wrong: red for an
+// overload, dark buses or no solution, amber for a voltage outside the limits.
+
+const PLAY_MS = 250;   // Play: a quarter of an hour every 250 ms (a day in 24 s)
+
+function dayBar(host: HTMLElement, wrap: HTMLElement): void {
+  const bar = h("div", "day-bar");
+  bar.hidden = true;
+  bar.dataset.testid = "day-bar";
+  const playB = h("button", "day-play");
+  playB.type = "button";
+  playB.dataset.testid = "day-play";
+  const time = h("span", "day-clock");
+  time.dataset.testid = "day-clock";
+  const head = h("div", "day-head");
+  head.append(playB, time);
+  const read = h("div", "day-read");
+  read.dataset.testid = "day-read";
+  const note = h("div", "day-note");
+  note.dataset.testid = "day-note";
+  note.setAttribute("aria-live", "polite");
+  const left = h("div", "day-left");
+  left.append(head, read, note);
+  const plot = h("div", "day-plot");
+  const svg = d3.select(plot).append("svg").attr("aria-hidden", "true");
+  const range = h("input", "day-range");
+  range.type = "range";
+  range.min = "0";
+  range.max = "24";
+  range.step = String(DAY_STEP);
+  range.dataset.testid = "hour";
+  range.setAttribute("aria-label", "Hour of the day");
+  plot.append(range);
+  bar.append(left, plot);
+  host.append(bar);
+
+  const PAD = 8, TOP = 12, BOTTOM = 14;   // PAD = half the slider's thumb: its centre runs over the chart
+  const drawChart = () => {
+    const w = plot.clientWidth, hgt = plot.clientHeight;
+    svg.attr("width", w).attr("height", hgt).selectAll("*").remove();
+    if (w < 60 || hgt < 30) return;
+    const x = (hr: number) => PAD + (hr / 24) * (w - 2 * PAD);
+    const y0 = hgt - BOTTOM;
+    for (const hr of [0, 6, 12, 18, 24]) {
+      svg.append("line").attr("class", "day-grid").attr("x1", x(hr)).attr("x2", x(hr)).attr("y1", TOP).attr("y2", y0);
+      svg.append("text").attr("class", "day-tick").attr("x", x(hr)).attr("y", hgt - 3)
+        .attr("text-anchor", hr === 0 ? "start" : hr === 24 ? "end" : "middle").text(clock(hr));
+    }
+    svg.append("line").attr("class", "day-axis").attr("x1", x(0)).attr("x2", x(24)).attr("y1", y0).attr("y2", y0);
+    const d = daySeries();
+    if (!d) {
+      svg.append("text").attr("class", "day-tick").attr("x", w / 2).attr("y", (TOP + y0) / 2)
+        .attr("text-anchor", "middle").text("Working out the day...");
+      return;
+    }
+    const top = Math.max(1e-9, ...d.rows.map((r) => Math.max(r.load_mw, r.solar_mw)));
+    const y = (v: number) => y0 - (v / top) * (y0 - TOP);
+    const path = (key: "load_mw" | "solar_mw") =>
+      d.rows.map((r, i) => `${i ? "L" : "M"}${x(r.hour).toFixed(1)},${y(r[key]).toFixed(1)}`).join("");
+    if (d.rows.some((r) => r.solar_mw > 0)) {
+      svg.append("path").attr("class", "day-solar-fill").attr("d", `${path("solar_mw")}L${x(24)},${y0}L${x(0)},${y0}Z`);
+      svg.append("path").attr("class", "day-solar").attr("d", path("solar_mw"));
+    }
+    svg.append("path").attr("class", "day-load").attr("d", path("load_mw"));
+    svg.append("text").attr("class", "day-tick").attr("x", x(0) + 3).attr("y", TOP - 3).text(`${top.toFixed(0)} MW`);
+    const mw = Math.max((w - 2 * PAD) / (d.rows.length - 1), 1.5);
+    for (const r of d.rows) {
+      const kind = markOf(r);
+      if (kind) svg.append("rect").attr("class", `day-mark ${kind}`).attr("x", x(r.hour) - mw / 2).attr("y", 1)
+        .attr("width", mw).attr("height", 4);
+    }
+  };
+
+  /** What is wrong at that row: "bad" (overload, dark buses, no solution), "warn" (voltage), or nothing. */
+  const markOf = (r: DayRow) => !r.ok || (r.over ?? 0) > 0 || (r.dead ?? 0) > 0 ? "bad"
+    : (r.low ?? 0) > 0 || (r.high ?? 0) > 0 ? "warn" : "";
+  const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  const noteOf = (r: DayRow): string => {
+    if (!r.ok) return "The load flow has no answer at this hour";
+    const parts: string[] = [];
+    if ((r.trips ?? 0) > 0) parts.push(`${n(r.trips!, "branch", "branches")} tripped on overload`);
+    if ((r.dead ?? 0) > 0) parts.push(`${n(r.dead!, "bus", "buses")} dark (${(r.lost_mw ?? 0).toFixed(1)} MW lost)`);
+    if ((r.over ?? 0) > 0) parts.push(`${n(r.over!, "branch", "branches")} above the rating`
+      + ` (worst ${(r.max_loading ?? 0).toFixed(0)} %)`);
+    if ((r.low ?? 0) > 0) parts.push(`voltage low at ${n(r.low!, "bus", "buses")}`);
+    if ((r.high ?? 0) > 0) parts.push(`voltage high at ${n(r.high!, "bus", "buses")}`);
+    return parts.join(" · ");
+  };
+
+  let playing = false, timer = 0;
+  const tick = () => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => {
+      const s = getState();
+      if (!playing || s.hour === null) return;
+      // held while Pause is on or the tab is hidden; midnight runs on into the next day
+      if (!s.paused && !document.hidden) setHour(s.hour >= 24 ? DAY_STEP : s.hour + DAY_STEP);
+      tick();
+    }, PLAY_MS);
+  };
+  const setPlay = (on: boolean) => {
+    playing = on;
+    clearTimeout(timer);
+    playB.textContent = on ? "Stop" : "Play";
+    playB.title = on ? "Stop the clock" : "Run the clock through the day (a quarter of an hour at a time)";
+    playB.setAttribute("aria-pressed", String(on));
+    playB.classList.toggle("on", on);
+    if (on) tick();
+  };
+  playB.addEventListener("click", () => setPlay(!playing));
+  range.addEventListener("input", () => setHour(Number(range.value)));
+  setPlay(false);
+
+  const item = (cls: string, label: string, v: number | null | undefined) =>
+    `<span><i class="${cls}"></i>${label} <b>${v === null || v === undefined ? "-" : v.toFixed(1)}</b> MW</span>`;
+  const paint = (s: State) => {
+    const on = s.live && s.hour !== null && !!s.case;
+    if (bar.hidden === on) {   // shown or hidden: the diagram's box changes with it
+      bar.hidden = !on;
+      wrap.classList.toggle("day", on);
+      if (on) drawChart();
+    }
+    if (!on) {
+      if (playing) setPlay(false);
+      return;
+    }
+    const hour = s.hour!;
+    range.value = String(hour);
+    range.setAttribute("aria-valuetext", clock(hour));
+    time.textContent = clock(hour);
+    const a = liveAnswer(), d = daySeries();
+    const row = d?.rows[Math.round(hour / DAY_STEP)];
+    // the live answer when it is this hour's, else the day summary's row
+    const m = a?.day && a.day.hour === hour ? { ...a.day, loss_mw: a.ok ? a.loss_mw : null } : row;
+    read.innerHTML = item("load", "Load", m?.load_mw) + item("solar", "Solar", m?.solar_mw)
+      + item("slack", "Slack", m?.slack_mw) + item("loss", "Losses", m?.loss_mw);
+    const kind = row ? markOf(row) : "";
+    const solar = s.case!.bus.some(isSolar);
+    note.textContent = note.title = row && kind ? noteOf(row)
+      : !solar ? "No solar yet: add some with the Solar tool (S)."
+        : hour === 19 ? "19:00 is the case as entered: the evening peak, no sun." : "";
+    note.className = `day-note ${kind}`;
+  };
+  subscribe(paint);
+  onLive(() => paint(getState()));
+  onDay(() => { drawChart(); paint(getState()); });
+  new ResizeObserver(drawChart).observe(plot);
+  paint(getState());
+}
+
 registerDoc("canvas", (el) => {
   const wrap = h("div", "canvas-wrap");
   el.append(wrap);
+  dayBar(el, wrap);
   const svg = d3.select(wrap).append("svg").attr("role", "img")
     .attr("aria-label", "One-line diagram");
   const node = svg.node()!;
@@ -629,6 +790,7 @@ registerDoc("canvas", (el) => {
     // zoomed out on a big network, only bus numbers are written; names,
     // voltages, angles and flows come back as you zoom in
     const names = t.k >= NAMES_K, values = t.k >= 9;
+    const night = s.hour !== null && !!live?.day && live.day.solar_mw <= 0;
     c.bus.forEach((b, i) => {
       const x = G.cx[i]!, y = G.cy[i]!, w = G.w[i]!;
       const xl = X(x - w / 2), xr = X(x + w / 2), yy = Y(y);
@@ -667,6 +829,22 @@ registerDoc("canvas", (el) => {
           .attr("x", lx - Math.max(0.25 * u, 6)).attr("y", yy + 8)
           .attr("width", Math.max(0.5 * u, 12)).attr("height", Math.max(1.02 * u - 8, 10))
           .append("title").text(`Load at bus ${i + 1}`);
+      }
+      if (isSolar(b)) {   // a PV module hanging from the right end of the bar; dimmed while the sun is down
+        const px = xr - 0.45 * u, pw = Math.max(0.34 * u, 4), ph = Math.max(0.44 * u, 5), py = yy + 0.55 * u;
+        const cls = `sym solar${night ? " night" : ""}`;
+        gBus.append("line").attr("class", cls).attr("x1", px).attr("x2", px).attr("y1", yy).attr("y2", py);
+        gBus.append("rect").attr("class", `${cls} panel`).attr("x", px - pw).attr("y", py).attr("width", 2 * pw).attr("height", ph);
+        if (u >= 16) {
+          gBus.append("path").attr("class", cls)
+            .attr("d", `M${px},${py}V${py + ph}M${px - pw},${py + ph / 2}H${px + pw}`);
+        }
+        if (names) gText.append("text").attr("class", "angle-label").attr("x", px).attr("y", py + ph + 10)
+          .attr("text-anchor", "middle").text(`Solar ${i + 1}`);
+        gBus.append("rect").attr("class", "sym-hit").attr("data-hit", `solar:${i}`)
+          .attr("x", px - Math.max(pw, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(pw, 6))
+          .attr("height", Math.max(py + ph - yy - 8, 10))
+          .append("title").text(`Solar at bus ${i + 1}${night ? " (the sun is down)" : ""}`);
       }
       gText.append("text").attr("class", "bus-label").attr("x", xl + 2).attr("y", yy - 7)
         .text(Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}` : `${i + 1}`);
@@ -822,6 +1000,7 @@ registerDoc("canvas", (el) => {
     if (hit.kind === "bus") delBus(p, hit.i);
     else if (hit.kind === "branch") delLine(p, hit.i);
     else if (hit.kind === "gen") editBus(p, hit.i, { Type: "PQ", Pg: 0 });
+    else if (hit.kind === "solar") editBus(p, hit.i, { Solar: 0 });
     else editBus(p, hit.i, { Pd: 0, Qd: 0 });
   };
 
@@ -842,6 +1021,11 @@ registerDoc("canvas", (el) => {
       if (onBus) addGen(c, hit.i);
     } else if (tool === "load") {
       if (onBus) editBus(placed(c), hit.i, { Pd: 0.5, Qd: 0.2 }, { selection: { kind: "bus", index: hit.i } });
+    } else if (tool === "solar") {
+      if (onBus && !isSolar(c.bus[hit.i]!)) {   // 0.2 pu, as MW where the case is in actual units
+        editBus(placed(c), hit.i, { Solar: c.settings.units === "actual" ? 0.2 * c.settings.base : 0.2 },
+          { selection: { kind: "bus", index: hit.i } });
+      } else if (onBus) setState({ selection: { kind: "bus", index: hit.i } });
     } else if (tool === "delete") {
       if (hit) remove(c, hit);
     } else if (tool !== "line" && tool !== "trafo") {
