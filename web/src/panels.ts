@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
+import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, MOTOR_SIZE, STARTERS, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -284,6 +284,32 @@ function bankGroup(c: CaseData, i: number, s: State): HTMLElement {
   return g;
 }
 
+/** Induction motor at bus i: its size, its starter and Start (motors.py). */
+function motorGroup(c: CaseData, i: number, s: State): HTMLElement {
+  const b = c.bus[i] ?? {};
+  const size = Number(b.Motor) || 0;
+  const [g, body] = group("Motor", size > 0);
+  const actual = c.settings.units === "actual";
+  const f = numInput(b.Motor ?? 0, (v) => editBus(cur(c), i, { Motor: v }));
+  f.dataset.testid = "motor-size";
+  f.title = "An induction motor to start: its rated output. The load flow and Run leave it out (a motor that is "
+    + "already running belongs in Pd); Start shows what its start does to the voltages.";
+  const st = labelledSelect(STARTERS, String(b.Starter ?? "") || "DOL", (v) => editBus(cur(c), i, { Starter: v }));
+  st.dataset.testid = "motor-starter";
+  st.title = "Direct on line: the full starting current, about 6 x rated. Star-delta: a third of it, and a third of "
+    + "the torque. Autotransformer at 65 %: 0.42 of both.";
+  body.append(row("Rated output", f, actual ? "MW" : "pu"), row("Starter", st));
+  const on = s.motor?.bus === i;
+  const go = actionBtn(on ? "Stop showing the start" : size > 0 ? "Start the motor" : "Add a motor and start it", () => {
+    if (on) return startMotor(null);
+    if (size > 0) return startMotor(i);
+    editBus(cur(c), i, { Motor: actual ? MOTOR_SIZE * c.settings.base : MOTOR_SIZE }, { motor: { bus: i }, fault: null });
+  });
+  go.dataset.testid = "motor-start";
+  body.append(go);
+  return g;
+}
+
 function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const b = c.bus[i] ?? {};
   const box = h("div", "props");
@@ -310,7 +336,7 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
     box.append(gl);
   }
   box.prepend(g);
-  box.append(bankGroup(c, i, s));
+  box.append(bankGroup(c, i, s), motorGroup(c, i, s));
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete bus ${i + 1}`, () => delBus(cur(c), i), true));
   box.append(acts, addActs(c, i + 1));
@@ -411,7 +437,8 @@ export function paintProps(el: HTMLElement, s: State): void {
   const sel = s.selection;
   // a line's breaker state is part of the key: its button keeps the focus, and the panel must still follow
   const brk = sel?.kind === "branch" && c.lines[sel.index] ? `:${isOpen(c.lines[sel.index]!)}:`
-    + `${!!(s.live && liveAnswer()?.cascade?.steps.some((x) => x.trip === sel.index))}` : "";
+    + `${!!(s.live && liveAnswer()?.cascade?.steps.some((x) => x.trip === sel.index))}`
+    : sel?.kind === "bus" ? `:${s.motor?.bus === sel.index}` : "";   // so is a bus's motor start (its button)
   const key = sel ? `${sel.kind}:${sel.index}:${c.bus.length}:${c.lines.length}:${c.settings.qlim}${brk}` : `project:${c.settings.qlim}`;
   const onBrk = (document.activeElement as HTMLElement | null)?.dataset?.testid === "breaker";
   // a slider held down counts as focused (not every browser focuses one on click)
