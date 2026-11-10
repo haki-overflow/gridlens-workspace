@@ -2,7 +2,7 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, DAY_STEP, FAULT_KINDS, converterPatch, harmAnswer, navigate, nth, onHarm, showHarmonics, type HarmAns, MOTOR_DIP, MOTOR_SIZE, MOTOR_VMIN, NEW_LINE, NEW_TRAFO, isDc, newDc, SC_KV, STARTERS, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
+  ApiError, DAY_STEP, FAULT_KINDS, converterPatch, harmAnswer, navigate, nth, onHarm, showHarmonics, type HarmAns, MOTOR_DIP, MOTOR_SIZE, MOTOR_VMIN, NEW_LINE, NEW_TRAFO, isDc, newDc, cablePatch, isCable, SC_KV, STARTERS, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
   daySeries, delBus, delLine, editBus, faultAnswer, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onFault,
   motorAnswer, onLive, onMotor, placeFault, post, report, setFaultKind, setHour, setState, startMotor, subscribe,
   toggleBreaker, type CaseData, type MotorAns, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
@@ -32,8 +32,8 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank" | "motor" | "conv"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "dc" | "gen" | "load" | "solar" | "bank" | "motor" | "conv" | "fault" | "delete";
+interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank" | "motor" | "conv" | "ups"; i: number; breaker?: boolean }
+type Tool = "select" | "bus" | "line" | "cable" | "trafo" | "dc" | "gen" | "load" | "solar" | "bank" | "motor" | "conv" | "fault" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -41,6 +41,9 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
       + "Click a breaker (the squares on a line) to trip it." },
   { id: "bus", label: "Bus", key: "B", hint: "Click empty canvas to add a PQ bus. Esc returns to Select." },
   { id: "line", label: "Line", key: "L", hint: "Press on a bus, drag to another bus and release to add a line." },
+  { id: "cable", label: "Cable", key: "E",
+    hint: "Press on a bus, drag to another bus and release to add 2 km of cable (a typical XLPE type for the bus's "
+      + "kV); change its type and length in Properties." },
   { id: "trafo", label: "Transformer", key: "T",
     hint: "Press on a bus, drag to another bus and release to add a transformer." },
   { id: "dc", label: "DC link", key: "K",
@@ -87,6 +90,7 @@ const isLoad = (b: Rec) => (Number(b.Pd) || 0) !== 0 || (Number(b.Qd) || 0) !== 
 const isSolar = (b: Rec) => (Number(b.Solar) || 0) > 0;
 const isBank = (b: Rec) => (Number(b.Bank) || 0) !== 0;
 const isMotor = (b: Rec) => (Number(b.Motor) || 0) > 0;
+const isUps = (b: Rec) => (Number(b.Ups) || 0) > 0;
 const isConv = (b: Rec) => (Number(b.Conv) || 0) > 0;
 const DEFAULT_W = 3;
 
@@ -483,7 +487,7 @@ registerDoc("canvas", (el) => {
     .filter((e: MouseEvent) => {
       if (e.type === "wheel") return true;
       if (e.ctrlKey || e.button) return false;
-      return !((tool === "line" || tool === "trafo" || tool === "dc") && hitOf(e.target) && hitOf(e.target)!.kind !== "branch");
+      return !((tool === "line" || tool === "cable" || tool === "trafo" || tool === "dc") && hitOf(e.target) && hitOf(e.target)!.kind !== "branch");
     })
     .on("zoom", (e: d3.D3ZoomEvent<SVGSVGElement, unknown>) => { t = e.transform; schedule(); });
   svg.call(zoom).on("dblclick.zoom", null);
@@ -872,7 +876,7 @@ registerDoc("canvas", (el) => {
       const over = pct !== null && pct !== undefined && pct >= 100;
       const out = isOpen(l), byRelay = relay.has(k);   // breaker opened by hand / by its overload relay
       const dc = isDc(l), dst = dc ? live?.dc?.find((x) => x.k === k) : undefined;
-      gBranch.append("path").attr("class", `branch${dc ? " dc" : ""}${isSel ? " sel" : ""}${tripped || byRelay ? " tripped" : ""}`
+      gBranch.append("path").attr("class", `branch${dc ? " dc" : isCable(l) ? " cable" : ""}${isSel ? " sel" : ""}${tripped || byRelay ? " tripped" : ""}`
         + `${over ? " over" : ""}${out ? " open" : ""}${going === k ? " going" : ""}`).attr("d", line(pts));
       const [mid, dir] = longest(pts);
       if (l.Kind === "trafo") {
@@ -1035,6 +1039,21 @@ registerDoc("canvas", (el) => {
           .attr("height", Math.max(py + gap + 0.2 * u - yy - 8, 10))
           .append("title").text(`Switched bank at bus ${i + 1}`
             + (n === null || n === undefined ? "" : `: ${n} of ${of} steps in`));
+      }
+      if (isUps(b)) {   // UPS / backup supply: a battery right of the middle; lit while it carries a dark bus
+        const on = dark.has(i + 1), hrs = Number(b.Ups);
+        const bx = X(x) + Math.max(0.55 * u, 8), bw = Math.max(0.3 * u, 6), bh = Math.max(0.2 * u, 4), by = yy + 0.5 * u;
+        const cls = `sym ups${on ? " on" : ""}`;
+        gBus.append("path").attr("class", cls).attr("d", `M${bx},${yy}V${by}`);
+        gBus.append("rect").attr("class", cls).attr("x", bx - bw / 2).attr("y", by).attr("width", bw).attr("height", bh);
+        gBus.append("path").attr("class", cls).attr("d", `M${bx - bw / 6},${by + bh}v${bh / 3}h${bw / 3}v${-bh / 3}`);
+        if (names) gText.append("text").attr("class", "angle-label").attr("x", bx + bw / 2 + 4).attr("y", by + bh / 2)
+          .attr("dominant-baseline", "central").text(on ? `on UPS (${hrs} h)` : `UPS ${hrs} h`);
+        gBus.append("rect").attr("class", "sym-hit").attr("data-hit", `ups:${i}`)
+          .attr("x", bx - Math.max(bw / 2, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(bw / 2, 6))
+          .attr("height", Math.max(by + bh - yy - 4, 10))
+          .append("title").text(`UPS / backup at bus ${i + 1}: carries the load for ${hrs} h`
+            + (on ? " (it is doing so now: the bus has lost its supply)" : ""));
       }
       if (isMotor(b)) {   // induction motor: a circle with M hanging under the bar, left of the middle
         const r = Math.max(0.22 * u, 4), mx = X(x) - Math.max(0.55 * u, 8), my = yy + Math.max(1.3 * u, 14) + r;   // under the load's label
@@ -1376,6 +1395,7 @@ registerDoc("canvas", (el) => {
     else if (hit.kind === "solar") editBus(p, hit.i, { Solar: 0 });
     else if (hit.kind === "bank") editBus(p, hit.i, { Bank: 0 });
     else if (hit.kind === "conv") editBus(p, hit.i, { Conv: 0 });
+    else if (hit.kind === "ups") editBus(p, hit.i, { Ups: null });
     else if (hit.kind === "motor") editBus(p, hit.i, { Motor: 0 }, getState().motor?.bus === hit.i ? { motor: null } : {});
     else editBus(p, hit.i, { Pd: 0, Qd: 0 });
   };
@@ -1435,7 +1455,7 @@ registerDoc("canvas", (el) => {
       if (hit && onBus) placeFault(getState().fault?.bus === hit.i ? null : hit.i);
     } else if (tool === "delete") {
       if (hit) remove(c, hit);
-    } else if (tool !== "line" && tool !== "trafo" && tool !== "dc") {
+    } else if (tool !== "line" && tool !== "cable" && tool !== "trafo" && tool !== "dc") {
       selectHit(hit);
     }
     // Double-click, detected here: the first click redraws the diagram, so the
@@ -1452,7 +1472,7 @@ registerDoc("canvas", (el) => {
 
   // Line / Transformer / DC link: press on bus A, drag a rubber band, release on bus B.
   node.addEventListener("pointerdown", (e) => {
-    if ((tool !== "line" && tool !== "trafo" && tool !== "dc") || e.button !== 0) return;
+    if ((tool !== "line" && tool !== "cable" && tool !== "trafo" && tool !== "dc") || e.button !== 0) return;
     const hit = hitOf(e.target);
     if (!hit || hit.kind === "branch") return;
     e.preventDefault();
@@ -1474,7 +1494,11 @@ registerDoc("canvas", (el) => {
     const hit = hitOf(document.elementFromPoint(e.clientX, e.clientY));
     const c = getState().case;
     if (c && hit && hit.kind !== "branch" && hit.i !== from) {
-      addLine(placed(c), from + 1, hit.i + 1, tool === "trafo" ? NEW_TRAFO : tool === "dc" ? newDc(c) : NEW_LINE);
+      if (tool === "cable") {
+        const to = hit.i + 1;
+        void cablePatch(c, from + 1).then((p) => addLine(placed(getState().case ?? c), from + 1, to, p))
+          .catch((err) => report(err, "Cable"));
+      } else addLine(placed(c), from + 1, hit.i + 1, tool === "trafo" ? NEW_TRAFO : tool === "dc" ? newDc(c) : NEW_LINE);
     }
   });
   node.addEventListener("pointercancel", () => { rubber = null; schedule(); });

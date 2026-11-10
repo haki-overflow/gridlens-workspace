@@ -336,6 +336,7 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 /* trip + cascade: breakers, open and tripped branches, the cascade chip */
 /* a DC link (HVDC): a dash-dot line with a converter box at each end of the DC part */
 .branch.dc { stroke: var(--c3); stroke-dasharray: 12 3 2 3; }
+.branch.cable { stroke: var(--c4); }
 .dc-sym { fill: var(--canvas); stroke: var(--c3); stroke-width: 1.5px; pointer-events: none; }
 .dc-sym.sel { stroke: var(--accent); }
 .dc-sym.off { stroke: var(--muted); }
@@ -417,6 +418,8 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .trafo-sym.ultc { fill: none; }
 .sym.bank { stroke: var(--c1); }
 .sym.bank.off { stroke: var(--muted); }
+.sym.ups { stroke: var(--c5); }
+.sym.ups.on { stroke: var(--c3); stroke-width: 2px; }
 /* ---- motor starting ---------------------------------------------------------- */
 .sym.motor { stroke: var(--c4); }
 .sym.motor.on { stroke: var(--c2); stroke-width: 2px; }
