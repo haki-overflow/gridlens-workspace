@@ -28,6 +28,7 @@ import excel
 import gridcore
 import figures
 import formats
+import harmonics
 import jobs
 import motors
 import timeline
@@ -97,6 +98,12 @@ class MotorIn(BaseModel):
     case: Case
     bus: int = Field(1, description="The bus whose motor starts (row, 1-based)")
     kv: float = Field(33.0, description="Nominal kV of the buses that have none (for kA)")
+
+
+class HarmIn(BaseModel):
+    case: Case
+    kv: float = Field(33.0, description="Nominal kV of the buses that have none (limits, A)")
+    scan: Optional[int] = Field(None, description="Bus (row, 1-based) for a frequency scan")
 
 
 class SeqFaultIn(BaseModel):
@@ -680,6 +687,50 @@ def motorstart(body: MotorIn, soft: bool = False):
         return st
     return JSONResponse(to_json({**out, "stages": [stage(k) for k in range(3)],
                                  "notes": notes, "base": base}))
+
+
+@app.post("/api/harmonics")
+def harmonic_study(body: HarmIn, soft: bool = False):
+    """Harmonics from converter loads (harmonics.py): the load flow of the
+    case as entered, then the network solved once at every order the
+    converters feed in (bus column Conv = the part of Pd drawn through a
+    converter, Pulse 6 or 12). buses: per bus the nominal kV, V1, THD (%),
+    its largest order and the IEEE 519 limits; vh: % per bus and order;
+    branches: A per branch (i_rms, ih per order, i1 at 50 / 60 Hz) and the
+    way the harmonic power flows (dir, dir_h); converters; summary (verdict
+    "none", "ok" or "over", words). scan: also the impedance against the
+    order at that bus (h, z_ohm, peaks = resonances). ?soft=true as
+    /api/loadflow."""
+    case, base = body.case, body.case.settings.base
+    try:
+        b0, _, notes = _prep(case)
+        probs = harmonics.check(b0)
+        if body.scan is not None and not 1 <= body.scan <= len(b0):
+            probs.append(f"Harmonics: there is no bus {body.scan}.")
+        if probs:
+            raise Problems(probs, notes)
+        b, l, res, _, ok, *_ = _loadflow(case)
+        if not ok:
+            raise Problems(["Harmonics: the load flow did not converge, so there is no "
+                            f"{case.settings.freq:g} Hz answer to start from."], notes)
+        kv = _bus_kv(b, body.kv)
+        out = _guard(lambda: harmonics.study(b, l, res, base, kv), "Harmonics")
+        scan = None if body.scan is None else _guard(
+            lambda: harmonics.scan(b, l, res, base, kv, body.scan - 1), "Harmonics")
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    buses = pd.DataFrame({
+        "Bus": np.arange(1, len(b) + 1), "kV": kv, "V1 (pu)": res["V (pu)"].to_numpy(float),
+        "THD (%)": out["thd"], "Limit (%)": out["limit_thd"], "Largest": out["worst_h"],
+        "Largest (%)": out["worst_vh"], "Limit one (%)": out["limit_one"], "OK": out["ok"]})
+    branches = {"From": l["From"].astype(int).tolist(), "To": l["To"].astype(int).tolist(),
+                **{k: out[k] for k in ("i_rms", "i1", "ih", "dir", "dir_h")}}
+    return JSONResponse(to_json({
+        "orders": out["orders"], "buses": buses, "vh": out["vh"], "branches": branches,
+        "converters": out["converters"], "summary": out["summary"], "scan": scan,
+        "notes": notes, "base": base, "freq": case.settings.freq}))
 
 
 @app.post("/api/seqfault")

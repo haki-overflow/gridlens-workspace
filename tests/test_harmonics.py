@@ -7,14 +7,18 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
 import formats
 import gridcore
 import harmonics
 import solver
+from api.schema import to_json
+from api.server import app
 
 DATA = Path(__file__).parent / "data"
 CFG = dict(taps=True, shunts=True, qlim=False, base=100.0, units="pu")
+client = TestClient(app)
 SIX = [5, 7, 11, 13, 17, 19, 23, 25, 29, 31, 35, 37, 41, 43, 47, 49]
 
 
@@ -228,3 +232,92 @@ def test_problems_in_the_converter_data():
     bus["Conv"] = ["", "big", -1]
     assert "must be a number of 0 or more (bus rows 2, 3)" in harmonics.check(bus)[0]
     assert harmonics.check(bus.drop(columns=["Conv"])) == []
+
+
+# --------------------------------------------------------------------- API
+def api_case30(**cols):
+    c = formats.read_matpower((DATA / "case30.m").read_text())
+    bus = c["bus"].copy()
+    for k, v in cols.items():
+        bus[k] = v
+    return {"bus": to_json(bus), "lines": to_json(c["lines"]),
+            "settings": dict(CFG, base=c["base"])}
+
+
+def conv_at(i, share=1.0):
+    c = formats.read_matpower((DATA / "case30.m").read_text())
+    conv = [0.0] * 30
+    conv[i] = share * float(c["bus"]["Pd"].iloc[i])
+    return conv
+
+
+def test_api_harmonics_on_case30():
+    case = api_case30(Conv=conv_at(25))
+    r = client.post("/api/harmonics", json={"case": case})
+    assert r.status_code == 200
+    j = r.json()
+    b, l, res = case30({25: 1.0})
+    kv = np.array([row["kV"] for row in j["buses"]])
+    assert set(kv) == {135.0}                       # the file's base kV, not the default
+    want = harmonics.study(b, l, res, 100.0, kv)
+    assert j["orders"] == SIX and j["scan"] is None and j["freq"] == 50
+    assert [row["THD (%)"] for row in j["buses"]] == pytest.approx(want["thd"], rel=1e-6)
+    assert j["buses"][25]["Largest"] == want["worst_h"][25]
+    assert j["buses"][25]["OK"] is False and j["buses"][0]["OK"] is True
+    assert j["buses"][0]["Limit (%)"] == 2.5 and j["buses"][0]["Limit one (%)"] == 1.5
+    assert np.array(j["vh"]).shape == (30, 16)
+    assert len(j["branches"]["i_rms"]) == len(case["lines"]) == len(j["branches"]["dir"])
+    assert np.array(j["branches"]["ih"]).shape == (len(case["lines"]), 16)
+    assert j["summary"]["verdict"] == "over" and j["summary"]["worst_bus"] == 26
+    assert j["converters"] == [pytest.approx(want["converters"][0], rel=1e-6)]
+    # the load flow ignores the converter column
+    assert client.post("/api/loadflow", json=case).json()["res"] == \
+        client.post("/api/loadflow", json=api_case30()).json()["res"]
+
+
+def test_api_harmonics_scan_and_nominal_voltage():
+    case = api_case30(Conv=conv_at(25), kV=None)
+    j = client.post("/api/harmonics", json={"case": case, "scan": 26, "kv": 11}).json()
+    assert j["buses"][0]["Limit (%)"] == 5 and j["buses"][0]["kV"] == 11
+    s = j["scan"]
+    assert len(s["h"]) == len(s["z_ohm"]) == 491 and "bus 26" in s["words"].lower()
+
+
+def test_api_harmonics_without_a_converter():
+    j = client.post("/api/harmonics", json={"case": api_case30()}).json()
+    assert j["summary"]["verdict"] == "none" and j["orders"] == [] and j["converters"] == []
+    assert all(row["THD (%)"] == 0 and row["Largest"] is None for row in j["buses"])
+
+
+def test_api_harmonics_problems():
+    conv = conv_at(25, 2.0)
+    r = client.post("/api/harmonics", json={"case": api_case30(Conv=conv)})
+    assert r.status_code == 422 and "cannot be more than Pd" in r.json()["problems"][0]
+    r = client.post("/api/harmonics?soft=true", json={"case": api_case30(), "scan": 99})
+    assert r.status_code == 200 and "there is no bus 99" in r.json()["problems"][0]
+    r = client.post("/api/harmonics", json={"case": api_case30(Conv=conv_at(25), Pulse=18)})
+    assert r.status_code == 422 and "Pulse must be 6 or 12" in r.json()["problems"][0]
+
+
+def test_api_converter_in_actual_units_is_megawatts():
+    b, l, _ = two_bus()
+    cols = ["Type", "V", "Pg", "Qg", "Pd", "Qd", "Bs", "Conv", "Sk", "kV"]
+    pu = {"bus": b[cols].to_dict("records"), "lines": l.to_dict("records"), "settings": CFG}
+    actual = {"bus": b[cols].assign(Pd=[0.0, 20.0], Conv=[0.0, 20.0]).to_dict("records"),
+              "lines": l.assign(X=0.1 * 11 ** 2 / 100).to_dict("records"),
+              "settings": dict(CFG, units="actual")}
+    a = client.post("/api/harmonics", json={"case": pu}).json()
+    m = client.post("/api/harmonics", json={"case": actual}).json()
+    assert m["converters"][0]["mw"] == pytest.approx(20.0) == pytest.approx(a["converters"][0]["mw"])
+    assert m["buses"][1]["THD (%)"] == pytest.approx(a["buses"][1]["THD (%)"], rel=1e-9)
+
+
+def test_api_harmonics_use_the_banks_where_the_load_flow_left_them():
+    bank = [0.0] * 30
+    bank[25] = 0.2
+    with_bank = client.post("/api/harmonics", json={
+        "case": api_case30(Conv=conv_at(25), Bank=bank), "scan": 26}).json()
+    without = client.post("/api/harmonics", json={
+        "case": api_case30(Conv=conv_at(25)), "scan": 26}).json()
+    assert without["scan"]["peaks"] == [] and len(with_bank["scan"]["peaks"]) >= 1
+    assert with_bank["buses"][25]["THD (%)"] != pytest.approx(without["buses"][25]["THD (%)"])
