@@ -413,6 +413,9 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 /* ---- motor starting ---------------------------------------------------------- */
 .sym.motor { stroke: var(--c4); }
 .sym.motor.on { stroke: var(--c2); stroke-width: 2px; }
+/* ---- harmonics ---------------------------------------------------------------- */
+.sym.conv { stroke: var(--c3); }
+.sym.conv.on { stroke: var(--c2); stroke-width: 2px; }
 .cascade-chip .cbtn.on { background: var(--sel); color: var(--sel-text); }
 
 /* ---- drawing tools ------------------------------------------------------------ */

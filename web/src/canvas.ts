@@ -2,7 +2,7 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, DAY_STEP, FAULT_KINDS, MOTOR_DIP, MOTOR_SIZE, MOTOR_VMIN, NEW_LINE, NEW_TRAFO, SC_KV, STARTERS, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
+  ApiError, DAY_STEP, FAULT_KINDS, converterPatch, harmAnswer, navigate, nth, onHarm, showHarmonics, type HarmAns, MOTOR_DIP, MOTOR_SIZE, MOTOR_VMIN, NEW_LINE, NEW_TRAFO, SC_KV, STARTERS, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
   daySeries, delBus, delLine, editBus, faultAnswer, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onFault,
   motorAnswer, onLive, onMotor, placeFault, post, report, setFaultKind, setHour, setState, startMotor, subscribe,
   toggleBreaker, type CaseData, type MotorAns, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
@@ -19,7 +19,7 @@ import { h, isTyping } from "./ui";
 // from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
 // Transformer (T), Generator (G), Load (D), Solar (S), Capacitor (C), Motor (M),
-// Fault (F), Delete (Del); Esc = Select.
+// Converter (H), Fault (F), Delete (Del); Esc = Select.
 // Every branch has a breaker at each end (a small square, drawn once the
 // zoom shows values): a click with the Select tool opens or closes it.
 //
@@ -32,8 +32,8 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank" | "motor"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "motor" | "fault" | "delete";
+interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank" | "motor" | "conv"; i: number; breaker?: boolean }
+type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "motor" | "conv" | "fault" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -54,11 +54,14 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "motor", label: "Motor", key: "M",
     hint: "Click a bus to put an induction motor there (0.05 pu, started direct on line) and start it: the diagram "
       + "shows the voltage dip while it starts. Click the same bus again to stop showing the start." },
+  { id: "conv", label: "Converter", key: "H",
+    hint: "Click a bus to draw its load through a converter (6-pulse; a bus without a load gets 0.05 pu): the diagram "
+      + "shows the harmonics it causes, as the voltage distortion (THD) at every bus. Clear on the chip brings the load flow back." },
   { id: "fault", label: "Fault", key: "F",
     hint: "Click a bus to put a short circuit there, click it again to clear it. IEC 60909, largest currents, "
       + "loads left out; not checked against IEC TR 60909-4." },
   { id: "delete", label: "Delete", key: "Del",
-    hint: "Click a bus, line, generator, load, solar, capacitor or motor to remove it." },
+    hint: "Click a bus, line, generator, load, solar, capacitor, motor or converter to remove it." },
 ];
 
 const BAND = (v: number, lo: number, hi: number) =>
@@ -81,6 +84,7 @@ const isLoad = (b: Rec) => (Number(b.Pd) || 0) !== 0 || (Number(b.Qd) || 0) !== 
 const isSolar = (b: Rec) => (Number(b.Solar) || 0) > 0;
 const isBank = (b: Rec) => (Number(b.Bank) || 0) !== 0;
 const isMotor = (b: Rec) => (Number(b.Motor) || 0) > 0;
+const isConv = (b: Rec) => (Number(b.Conv) || 0) > 0;
 const DEFAULT_W = 3;
 
 /** x, y of every bus are usable as raw diagram units (not grid cells). */
@@ -579,6 +583,21 @@ registerDoc("canvas", (el) => {
   });
   mch.append(mchText, ...mchStages, chipBtn("Replay", "Start the motor again", "motor-replay", () => playStart()),
     chipBtn("Clear", "Stop showing the motor start", "motor-clear", () => startMotor(null)));
+  // harmonics: the distortion in words, which order is on screen, the results page and Clear
+  const hch = h("div", "cascade-chip fault-chip harm-chip");
+  hch.hidden = true;
+  hch.setAttribute("aria-live", "polite");
+  hch.dataset.testid = "harm";
+  const hchText = h("span", "ctext");
+  const hchOrder = h("select", "cbtn");
+  hchOrder.dataset.testid = "harm-order";
+  hchOrder.setAttribute("aria-label", "Harmonic order shown");
+  hchOrder.addEventListener("change", () => showHarmonics(hchOrder.value === "" ? null : Number(hchOrder.value)));
+  hchOrder.addEventListener("click", (e) => e.stopPropagation());
+  let hchFor = "";   // the orders the select was filled for
+  hch.append(hchText, hchOrder,
+    chipBtn("Results", "The table of every bus, the spectrum and the frequency scan", "harm-results", () => navigate("harmonics")),
+    chipBtn("Clear", "Stop showing the harmonics (the converters stay)", "harm-clear", () => showHarmonics(false)));
   chips.append(chip, warn, liveChip, lay);
 
   // Cascade playback. A live answer with a cascade shows its last step at
@@ -666,7 +685,7 @@ registerDoc("canvas", (el) => {
   hint.setAttribute("aria-live", "polite");
   const top = h("div", "canvas-top");   // tools on the right, chips left of them (or below)
   top.append(tools, chips);
-  wrap.append(top, hint, part, cas, fch, mch);   // the cascade chip has its own line, above the hint
+  wrap.append(top, hint, part, cas, fch, mch, hch);   // the cascade chip has its own line, above the hint
 
   function setTool(id: Tool): void {
     tool = id;
@@ -774,7 +793,7 @@ registerDoc("canvas", (el) => {
     if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
       dots.set([], 0, false, false);
-      cas.hidden = fch.hidden = mch.hidden = true;
+      cas.hidden = fch.hidden = mch.hidden = hch.hidden = true;
       return;
     }
     const G = geo(c);
@@ -800,13 +819,19 @@ registerDoc("canvas", (el) => {
       ? { res: mst.res!, flows: mst.flows!, loading: mst.loading!, controls: mst.controls } : null;
     const starting = !!mrun && mStage === 1;
     drawMotor(c, motor, ma, mot);
-    const fresh = !fault && !motor && s.results && caseSig(c) === s.solvedSig ? s.results : null;
+    // so do the harmonics: the distortion of every bus, all orders (THD) or the one picked
+    const harm = !fault && !motor ? s.harm : null;
+    const ha = harm ? harmAnswer() : null;
+    const hrm = ha && !ha.problems && ha.buses.length === c.bus.length && ha.branches.i_rms.length === c.lines.length ? ha : null;
+    const hj = hrm && harm && harm.order !== null ? hrm.orders.indexOf(harm.order) : -1;   // the order on screen, -1 = all
+    drawHarm(harm, ha, hrm, hj);
+    const fresh = !fault && !motor && !harm && s.results && caseSig(c) === s.solvedSig ? s.results : null;
     const sel = s.selection;
     const od = fresh && s.outage !== null && outageData && outageData.k === s.outage
       && outageData.sig === s.solvedSig ? outageData : null;
     // live mode: the answer to the latest edit, as long as its rows are this
     // case's rows (an answer still on its way keeps the one before it on screen)
-    const ans = s.live && !fault && !motor ? liveAnswer() : null;
+    const ans = s.live && !fault && !motor && !harm ? liveAnswer() : null;
     const fits = !!ans && ans.res.length === c.bus.length && ans.flows.length === c.lines.length;
     const live = fits && ans!.ok && !od ? ans : null;
     liveChip.hidden = !(fits && !ans!.ok);
@@ -905,7 +930,12 @@ registerDoc("canvas", (el) => {
       // motor starting: how far the bus dips (red past the limits motors.py checks, amber from 3 %)
       const dip = starting ? mot!.dip[i] ?? NaN : NaN;
       const sunk = i === motor?.bus ? v < MOTOR_VMIN : dip > MOTOR_DIP;
-      const colour = fv ? (kept < 50 ? "var(--red)" : kept < 90 ? "var(--amber)" : "var(--text)")
+      // harmonics: the distortion against its IEEE 519 limit (red over it, amber from half of it)
+      const hb = hrm?.buses[i];
+      const dist = hb ? (hj >= 0 ? hrm!.vh[i]![hj]! : Number(hb["THD (%)"])) : NaN;
+      const dlim = hb ? Number(hb[hj >= 0 ? "Limit one (%)" : "Limit (%)"]) : NaN;
+      const colour = hb ? (dist > dlim ? "var(--red)" : dist >= dlim / 2 ? "var(--amber)" : "var(--text)")
+        : fv ? (kept < 50 ? "var(--red)" : kept < 90 ? "var(--amber)" : "var(--text)")
         : starting && Number.isFinite(v) && (sunk || dip >= 3) ? (sunk ? "var(--red)" : "var(--amber)")
           : Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
       const isSel = sel?.kind === "bus" && sel.index === i;
@@ -914,7 +944,9 @@ registerDoc("canvas", (el) => {
         .style("stroke", isSel ? "var(--accent)" : colour);
       const hit = gBus.append("rect").attr("class", "bus-hit").attr("data-hit", `bus:${i}`)
         .attr("x", xl - 3).attr("y", yy - 8).attr("width", xr - xl + 6).attr("height", 16);
-      hit.append("title").text(fv ? `Bus ${i + 1} keeps ${kept.toFixed(0)} % of its voltage during the short circuit`
+      hit.append("title").text(hb ? `Bus ${i + 1}: ${hj >= 0 ? `${nth(hrm!.orders[hj]!)} harmonic` : "THD"} ${dist.toFixed(2)} % of its `
+        + `voltage (IEEE 519 limit ${dlim} % at ${Number(hb.kV)} kV)`
+        : fv ? `Bus ${i + 1} keeps ${kept.toFixed(0)} % of its voltage during the short circuit`
         : starting && Number.isFinite(dip) ? `Bus ${i + 1}: ${v.toFixed(3)} pu while the motor starts, a dip of ${dip.toFixed(1)} %`
         : tool === "select" ? `Bus ${i + 1} - drag to move` : `Bus ${i + 1}`);
       if (fault?.bus === i) {   // the bolt strikes the left end of the bar, clear of the label
@@ -996,10 +1028,23 @@ registerDoc("canvas", (el) => {
           .append("title").text(`Motor at bus ${i + 1}: ${size.toFixed(1)} MW, ${st.toLowerCase()}`
             + `${i === motor?.bus ? "" : ". The Motor tool (M) starts it."}`);
       }
+      if (isConv(b)) {   // converter: a box with a diagonal hanging under the bar, right of the middle
+        const r = Math.max(0.22 * u, 4), qx = X(x) + Math.max(0.55 * u, 8), qy = yy + Math.max(1.3 * u, 14) + r;
+        const cls = `sym conv${harm ? " on" : ""}`;
+        gBus.append("path").attr("class", cls)
+          .attr("d", `M${qx},${yy}V${qy - r}M${qx - r},${qy - r}H${qx + r}V${qy + r}H${qx - r}ZM${qx - r},${qy + r}L${qx + r},${qy - r}`);
+        const size = Number(b.Conv) * (c.settings.units === "actual" ? 1 : c.settings.base);
+        gBus.append("rect").attr("class", "sym-hit").attr("data-hit", `conv:${i}`)
+          .attr("x", qx - Math.max(r, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(r, 6))
+          .attr("height", Math.max(qy + r - yy - 8, 10))
+          .append("title").text(`Converter at bus ${i + 1}: ${size.toFixed(1)} MW of the load, ${Number(b.Pulse) === 12 ? 12 : 6}-pulse`
+            + `${harm ? "" : ". The Converter tool (H) shows its harmonics."}`);
+      }
       const dipText = starting && Number.isFinite(dip) && dip >= 1 ? `  -${dip.toFixed(1)} %` : "";
       gText.append("text").attr("class", "bus-label").attr("x", xl + 2).attr("y", yy - 7)
-        .attr("style", (fv && kept < 90) || dipText ? `fill: ${colour}` : null)
-        .text(fv && values ? `${i + 1}  ${kept.toFixed(0)} %`
+        .attr("style", (hb && dist >= dlim / 2) || (fv && kept < 90) || dipText ? `fill: ${colour}` : null)
+        .text(hb && values ? `${i + 1}  ${dist.toFixed(dist >= 10 ? 1 : 2)} %`
+          : fv && values ? `${i + 1}  ${kept.toFixed(0)} %`
           : Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}${dipText}` : `${i + 1}`);
       if (s.view.angles && res && values) {
         gText.append("text").attr("class", "angle-label").attr("x", xl + 0.9 * u).attr("y", yy + 15)
@@ -1032,8 +1077,24 @@ registerDoc("canvas", (el) => {
           .text(`${kA(amps[k]!)} kA`);
       });
     }
+    // harmonics: the harmonic current in each branch (A), dots running the way its power goes
+    const hamps = hrm ? (hj >= 0 ? hrm.branches.ih.map((r) => r[hj] ?? 0) : hrm.branches.i_rms) : [];
+    const htop = Math.max(...hamps, 1e-12);
+    if (hrm && values) {
+      G.routes.forEach((pts, k) => {
+        if (!pts || pts.length < 2 || !(hamps[k]! >= 0.05 * htop)) return;
+        const [at, dir] = longest(pts);
+        const horiz = Math.abs(dir[0]) > Math.abs(dir[1]);
+        gText.append("text").attr("class", "flow-label harm-label").attr("x", horiz ? X(at[0]) : X(at[0]) + 5)
+          .attr("y", horiz ? Y(at[1]) - 5 : Y(at[1])).attr("text-anchor", horiz ? "middle" : "start")
+          .text(`${kA(hamps[k]!)} A`);
+      });
+    }
     let carry: Carry[] | null = null;
-    if (flt) {
+    if (hrm) {
+      const way = hj >= 0 ? hrm.branches.dir_h.map((r) => r[hj] ?? 0) : hrm.branches.dir;
+      carry = hamps.map((a, k) => ({ dir: a >= 0.05 * htop ? way[k] ?? 0 : 0, share: a / htop, over: false }));
+    } else if (flt) {
       const top = Math.max(...amps, 1e-12);
       carry = flt.branches.map((r, k) => ({ dir: Number(r.Dir) || 0, share: amps[k]! / top, over: true }));
     } else if ((live || mrun) && now) {
@@ -1054,6 +1115,48 @@ registerDoc("canvas", (el) => {
 
   /** kA as written on the diagram: 3.95, 12.4, 103. */
   const kA = (v: number) => v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2);
+
+  /** The harmonics chip: what the converters do to the voltage, the order on screen, Results and Clear. */
+  function drawHarm(harm: State["harm"], ha: HarmAns | null, hrm: HarmAns | null, hj: number): void {
+    hch.hidden = !harm;
+    if (!harm) return;
+    const bad = !!ha?.problems;
+    let text = "Harmonics · working it out...";
+    if (bad) text = `Harmonics: ${ha!.problems![0] ?? "the data is not complete"}`;
+    else if (hrm) {
+      const key = hrm.orders.join(",") + `@${hrm.freq}`;
+      if (key !== hchFor) {
+        hchFor = key;
+        hchOrder.replaceChildren(new Option("All orders (THD)", ""),
+          ...hrm.orders.map((k) => new Option(`${nth(k)} (${k * hrm.freq} Hz)`, String(k))));
+      }
+      hchOrder.value = hj >= 0 ? String(hrm.orders[hj]) : "";
+      const sm = hrm.summary, nc = hrm.converters.length;
+      if (sm.verdict === "none") text = `Harmonics · ${sm.words}`;
+      else if (hj < 0) {
+        text = [`Harmonics from ${plural(nc, "converter")}`,
+          `worst: bus ${sm.worst_bus} THD ${sm.worst_thd!.toFixed(1)} % (limit ${sm.limit} %)`,
+          sm.over.length ? `over the limit at ${plural(sm.over.length, "bus", "buses")}` : "within IEEE 519"].join(" · ");
+      } else {
+        const col = hrm.vh.map((r) => r[hj] ?? 0), top = col.indexOf(Math.max(...col));
+        const lim = Number(hrm.buses[top]?.["Limit one (%)"]);
+        const n = hrm.buses.filter((b, i) => col[i]! > Number(b["Limit one (%)"])).length;
+        text = [`${nth(hrm.orders[hj]!)} harmonic (${hrm.orders[hj]! * hrm.freq} Hz)`,
+          `largest at bus ${top + 1}: ${col[top]!.toFixed(2)} % (limit ${lim} %)`,
+          n ? `over the limit at ${plural(n, "bus", "buses")}` : "within its limit everywhere"].join(" · ");
+      }
+    }
+    hchOrder.hidden = !hrm || hrm.orders.length === 0;
+    hchText.textContent = text;
+    hch.title = bad ? ha!.problems!.join("\n")
+      : [text, ...(hrm ? [hrm.summary.words] : []), "Each converter feeds in the currents of an ideal converter (I1 / h at "
+        + "orders 5, 7, 11, 13 ... for 6-pulse; 11, 13, 23, 25 ... for 12-pulse) and the network is solved once at every "
+        + "order: lines and transformers R + jhX, capacitors, the rest of the load, generators behind x''d. Bus labels: % of "
+        + "the bus's own voltage; branch labels: harmonic current in A. Limits: IEEE 519 by nominal voltage. "
+        + "The case as entered (not the hour of the day); the upper bound of real converters.", ...(hrm?.notes ?? [])].join("\n");
+    hch.classList.toggle("bad", bad || hrm?.summary.verdict === "over");
+    hch.classList.toggle("up", !part.hidden);
+  }
 
   /** The motor-start chip: the stage on screen and what it shows, the verdict. */
   function drawMotor(c: CaseData, motor: State["motor"], ma: MotorAns | null, mot: MotorAns | null): void {
@@ -1249,6 +1352,7 @@ registerDoc("canvas", (el) => {
     else if (hit.kind === "gen") editBus(p, hit.i, { Type: "PQ", Pg: 0 });
     else if (hit.kind === "solar") editBus(p, hit.i, { Solar: 0 });
     else if (hit.kind === "bank") editBus(p, hit.i, { Bank: 0 });
+    else if (hit.kind === "conv") editBus(p, hit.i, { Conv: 0 });
     else if (hit.kind === "motor") editBus(p, hit.i, { Motor: 0 }, getState().motor?.bus === hit.i ? { motor: null } : {});
     else editBus(p, hit.i, { Pd: 0, Qd: 0 });
   };
@@ -1296,6 +1400,13 @@ registerDoc("canvas", (el) => {
           setState(sel);
           startMotor(hit.i);
         }
+      }
+    } else if (tool === "conv") {   // the bus's load through a converter (if not yet), and the harmonics on the diagram
+      if (hit && onBus) {
+        const sel = { selection: { kind: "bus", index: hit.i } as Selection };
+        const show = { harm: getState().harm ?? { order: null }, fault: null, motor: null };
+        if (!isConv(c.bus[hit.i]!)) editBus(placed(c), hit.i, converterPatch(c, c.bus[hit.i]!), { ...sel, ...show });
+        else setState({ ...sel, ...show });
       }
     } else if (tool === "fault") {   // a short circuit at that bus; the same bus again clears it
       if (hit && onBus) placeFault(getState().fault?.bus === hit.i ? null : hit.i);
@@ -1461,6 +1572,7 @@ registerDoc("canvas", (el) => {
   onLive((a) => { syncCascade(a); schedule(); });
   onFault(schedule);
   onMotor((a) => { syncMotor(a); schedule(); });
+  onHarm(schedule);
   syncCascade(liveAnswer());
   onState(getState());
 });
