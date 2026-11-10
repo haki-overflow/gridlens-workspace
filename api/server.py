@@ -29,6 +29,7 @@ import gridcore
 import figures
 import formats
 import jobs
+import motors
 import timeline
 import topics
 import working as W
@@ -90,6 +91,12 @@ class ShortIn(BaseModel):
     kv: float = Field(33.0, description="Nominal kV of the buses that have none")
     bus: int = Field(1, description="The faulted bus (row, 1-based); /api/shortcircuit/fault")
     kind: str = Field("3-phase", description='"3-phase", "SLG", "LL" or "DLG"')
+
+
+class MotorIn(BaseModel):
+    case: Case
+    bus: int = Field(1, description="The bus whose motor starts (row, 1-based)")
+    kv: float = Field(33.0, description="Nominal kV of the buses that have none (for kA)")
 
 
 class SeqFaultIn(BaseModel):
@@ -616,6 +623,63 @@ def shortcircuit_fault(body: ShortIn, soft: bool = False):
         return {"problems": e.problems, "notes": e.notes}
     f["notes"] = notes + f["notes"]
     return JSONResponse(to_json(f))
+
+
+@app.post("/api/motorstart")
+def motorstart(body: MotorIn, soft: bool = False):
+    """Induction motor starting (motors.py): the motor at one bus starts,
+    and three load flows say what the network goes through: before (the
+    case as entered, the motor off), starting (the motor at standstill as
+    its locked-rotor impedance, tap changers and banks held where they
+    were) and running (the motor at rated output). stages: per stage ok,
+    res, flows, loading, loss_mw (and controls when the case has any); dip:
+    % per bus from before to starting; the motor's numbers (start_ka,
+    torque in % of rated, ...) and the verdict ("ok", "deep" or "fails")
+    with words. ?soft=true as /api/loadflow."""
+    case = body.case
+    try:
+        b, l, notes = _prep(case)
+        probs = motors.check(b)
+        if not 1 <= body.bus <= len(b):
+            probs.append(f"Motor starting: there is no bus {body.bus}.")
+        elif not motors.size(b)[body.bus - 1] > 0:
+            probs.append(f"Motor starting: bus {body.bus} has no motor. Give it one with the "
+                         "Motor tool (M) or the Motor column.")
+        if probs:
+            raise Problems(probs, notes)
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    s, base, i = case.settings, case.settings.base, body.bus - 1
+
+    def solve(bb, ll):
+        try:
+            out = gridcore.loadflow(bb, ll, s.method, s.tol, s.qlim, s.init, s.fallback)
+        except ValueError:          # singular: no solution, as a load flow that diverged
+            return None, None
+        return motors.voltages(out), out
+
+    def run():
+        settle = controls.settle if controls.present(b, l) else None
+        stages, states = motors.start(b, l, i, solve, settle)
+        return stages, states, motors.summary(b, i, [v for v, _ in stages], _bus_kv(b, body.kv),
+                                              base)
+    stages, states, out = _guard(run, "Motor starting")
+
+    def stage(k):
+        v, lf = stages[k]
+        if v is None:
+            return {"ok": False}
+        flows = lf[1]
+        st = {"ok": True, "res": to_json(lf[0]), "flows": to_json(flows),
+              "loss_mw": float(flows["Loss_P"].sum() * base),
+              "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())}
+        if states:
+            st["controls"] = _ctl(states[k])
+        return st
+    return JSONResponse(to_json({**out, "stages": [stage(k) for k in range(3)],
+                                 "notes": notes, "base": base}))
 
 
 @app.post("/api/seqfault")
