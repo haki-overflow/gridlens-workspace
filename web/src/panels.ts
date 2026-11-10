@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, MOTOR_SIZE, PULSES, STARTERS, converterPatch, showHarmonics, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
+import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, DC_TECHS, MOTOR_SIZE, PULSES, STARTERS, isDc, converterPatch, showHarmonics, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type DcState, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -385,9 +385,73 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   return box;
 }
 
+/** A DC link (dclink.py): its power, technology, rating and loss, and what it does now. */
+function dcGroups(c: CaseData, i: number, s: State): HTMLElement[] {
+  const l = c.lines[i] ?? {};
+  const actual = c.settings.units === "actual";
+  const ed = (k: string) => (v: number) => editLine(cur(c), i, { [k]: v });
+  const [g, body] = group(`DC link ${l.From}-${l.To}`);
+  const p = numInput(l.Pdc ?? 0, ed("Pdc"));
+  p.dataset.testid = "dc-power";
+  p.title = "The power the link takes from the From bus and carries to the To bus. Negative: the other way.";
+  const vsc = String(l.Tech ?? "").toUpperCase() === "VSC";
+  const tech = labelledSelect(DC_TECHS, vsc ? "VSC" : "LCC", (v) => editLine(cur(c), i, { Tech: v }));
+  tech.dataset.testid = "dc-tech";
+  tech.title = "LCC: the classic thyristor link. Both ends draw reactive power, about half the power carried. "
+    + "VSC: a transistor link that sets its reactive power itself at each end.";
+  body.append(
+    row("From bus", numInput(l.From, ed("From"), 0)),
+    row("To bus", numInput(l.To, ed("To"), 0)),
+    row("Power", p, actual ? "MW" : "pu"),
+    row("Technology", tech),
+    row("Rating", numInput(l.Rate ?? 0, ed("Rate"), 1), "MW"),
+    row("DC line loss", numInput(l.DcLoss ?? 1, ed("DcLoss"), 2), "% at rating"));
+  if (vsc) {
+    body.append(row("Q into From bus", numInput(l.Qf ?? 0, ed("Qf")), actual ? "MVAr" : "pu"),
+      row("Q into To bus", numInput(l.Qt ?? 0, ed("Qt")), actual ? "MVAr" : "pu"));
+  }
+  body.append(row("Kind", selectInput(["line", "trafo", "dc"], "dc", (v) => editLine(cur(c), i, { Kind: v }))));
+  if (!s.live || isOpen(l)) return [g];
+  const [gn, bn] = group("Now (live)");
+  gn.classList.add("psol");
+  const read = (id: string, text: (d: DcState) => string) => {
+    const out = Object.assign(h("input"), { readOnly: true });
+    out.dataset.testid = id;
+    const put = () => { const d = liveAnswer()?.dc?.find((x) => x.k === i); out.value = d ? text(d) : "-"; };
+    put();
+    const stop = onLive(() => { if (!out.isConnected) stop(); else put(); });
+    return out;
+  };
+  bn.append(row("Taken at From", read("dc-from", (d) => d.p_from_mw.toFixed(2)), "MW"),
+    row("Delivered at To", read("dc-to", (d) => d.p_to_mw.toFixed(2)), "MW"),
+    row("Loss", read("dc-loss", (d) => d.loss_mw.toFixed(2)), "MW"),
+    row("Q drawn, From", read("dc-qf", (d) => d.q_from_mvar.toFixed(2)), "MVAr"),
+    row("Q drawn, To", read("dc-qt", (d) => d.q_to_mvar.toFixed(2)), "MVAr"));
+  if (!vsc) {
+    bn.append(row("Firing angle", read("dc-alpha", (d) => (d.alpha === undefined ? "-" : d.alpha.toFixed(1))), "deg"),
+      row("Taps (rect / inv)", read("dc-taps", (d) => (d.tap_r === undefined ? "-" : `${d.tap_r.toFixed(3)} / ${d.tap_i!.toFixed(3)}`))),
+      row("State", read("dc-state", (d) => (d.limited ? "limited" : "as set"))));
+  }
+  return [g, gn];
+}
+
 function linePanel(c: CaseData, i: number, s: State): HTMLElement {
   const l = c.lines[i] ?? {};
   const box = h("div", "props");
+  if (isDc(l)) {
+    box.append(...dcGroups(c, i, s));
+    const [gb, bb] = group("Breaker");
+    bb.append(row("State", Object.assign(h("input"), { readOnly: true, value: isOpen(l) ? "open (the link is off)" : "closed" })));
+    const brk = actionBtn(isOpen(l) ? "Close breaker" : "Open breaker (switch the link off)", () => toggleBreaker(cur(c), i));
+    brk.dataset.testid = "breaker";
+    const acts = h("div", "pacts");
+    acts.append(brk);
+    bb.append(acts);
+    const del = h("div", "pacts");
+    del.append(actionBtn(`Delete DC link ${l.From}-${l.To}`, () => delLine(cur(c), i), true));
+    box.append(gb, del, addActs(c));
+    return box;
+  }
   const [g, body] = group(`${l.Kind === "trafo" ? "Transformer" : "Line"} ${l.From}-${l.To}`);
   const ed = (k: string) => (v: number) => editLine(cur(c), i, { [k]: v });
   body.append(
@@ -397,7 +461,7 @@ function linePanel(c: CaseData, i: number, s: State): HTMLElement {
     row("X", numInput(l.X, ed("X")), "pu"),
     row("B charging", numInput(l.B, ed("B")), "pu"),
     row("Tap", numInput(l.Tap ?? 1, ed("Tap"), 3), "ratio"),
-    row("Kind", selectInput(["line", "trafo"], l.Kind === "trafo" ? "trafo" : "line",
+    row("Kind", selectInput(["line", "trafo", "dc"], l.Kind === "trafo" ? "trafo" : "line",
       (v) => editLine(cur(c), i, { Kind: v }))));
   box.append(g);
   if (l.Kind === "trafo" || (Number(l.Ctrl) || 0) !== 0) box.append(tapGroup(c, i, s));
@@ -436,7 +500,7 @@ function editPicker(c: CaseData, sel: State["selection"]): HTMLElement {
   const r = h("label", "pedit");
   const opts: [string, string][] = [["project", "Project settings"]];
   c.bus.forEach((b, i) => opts.push([`bus:${i}`, `Bus ${i + 1}${b.Type ? `  (${String(b.Type)})` : ""}`]));
-  c.lines.forEach((l, i) => opts.push([`branch:${i}`, `Line ${l.From}-${l.To}`]));
+  c.lines.forEach((l, i) => opts.push([`branch:${i}`, `${isDc(l) ? "DC link" : "Line"} ${l.From}-${l.To}`]));
   const s = h("select");
   for (const [v, t] of opts) s.append(new Option(t, v, false, v === (sel ? `${sel.kind}:${sel.index}` : "project")));
   s.addEventListener("change", () => {
