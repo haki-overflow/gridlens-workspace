@@ -1,7 +1,7 @@
 // Documents: registry, study views, textbook wizard.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { DEFAULT_SETTINGS, MOTOR_SIZE, NEW_BUS, NEW_LINE, SC_KV, STARTERS, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
-import { barChart, phasorDiagram, stackedPlot } from "./charts";
+import { CONV_SIZE, DEFAULT_SETTINGS, MOTOR_SIZE, NEW_BUS, NEW_LINE, SC_KV, STARTERS, TEACH_MAX, nth, showHarmonics, type HarmAns, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
+import { barChart, lineChart, phasorDiagram, stackedPlot } from "./charts";
 import { type DocDef } from "./shell";
 import { NEED_RUN, cards, cols2, csv, download, field, fmt, h, headline, matrix, notice, numIn, section, selectIn, subtabs, table, title, zip } from "./ui";
 
@@ -20,6 +20,7 @@ export const DOC_TITLES: Record<string, string> = {
   "short-circuit": "Short circuit (IEC 60909)",
   "fault-levels": "Classical short circuit (3-phase)",
   faults: "Detailed short circuit (SLG, LL, DLG)",
+  harmonics: "Harmonics (IEEE 519)",
   ybus: "Admittance matrix (Ybus)",
   iterations: "Iterations",
   answer: "Worked answer",
@@ -376,6 +377,116 @@ registerDoc("short-circuit", (el) => {
   for (const i of [level, tmin, kv]) i.addEventListener("change", () => ask(0));
   const draw = (s: State) => {
     if (s.activeDoc !== "short-circuit" || s.case === seen) return;
+    const first = seen === null;
+    seen = s.case;
+    if (!s.case) {
+      token += 1;
+      body.replaceChildren();
+      notice(body, "No case loaded.");
+    } else ask(first ? 0 : 300);
+  };
+  subscribe(draw);
+  draw(getState());
+});
+
+// ------------------------------------------------------------------ harmonics
+// The voltage distortion the converter loads cause, from /api/harmonics
+// (harmonics.py). It runs its own load flow, so it needs no Run: it follows
+// the case as it stands, a moment after the last edit, while it is on screen.
+const HARM_COLS = ["Bus", "kV", "V1 (pu)", "THD (%)", "Limit (%)", "Largest", "Largest (%)", "Limit one (%)", "OK"];
+const HARM_NAMES = { kV: "Nominal kV", "V1 (pu)": "Voltage (pu)", "Limit (%)": "THD limit (%)", Largest: "Largest order",
+  "Largest (%)": "Its size (%)", "Limit one (%)": "Limit, one order (%)", OK: "Within limits" };
+
+registerDoc("harmonics", (el) => {
+  title(el, "Harmonics (IEEE 519)", "What the converter loads do to the voltage: the distortion at every bus against the "
+    + "IEEE 519 limits, and a frequency scan that shows where the network resonates. It follows the case as you edit it.");
+  const row = h("div", "inputs");
+  const body = h("div");
+  body.dataset.testid = "harm-body";
+  el.append(row, body);
+  const at = numIn(0, "1"), kv = numIn(SC_KV);
+  at.dataset.testid = "harm-scan-bus";
+  const show = h("button", "pbtn", "Show on the diagram");
+  show.type = "button";
+  show.dataset.testid = "harm-show";
+  show.addEventListener("click", () => { showHarmonics(null); navigate("canvas"); });
+  row.append(field("Frequency scan at bus (0 = the most distorted)", at), field("Nominal kV (buses without one)", kv), show);
+  let seen: CaseData | null = null, timer = 0, token = 0;
+  const refresh = async () => {
+    const c = getState().case;
+    const my = ++token;
+    if (!c) return;
+    try {
+      const d = await post<HarmAns>("/api/harmonics?soft=true", { case: caseBody(c), kv: Number(kv.value), scan: Number(at.value) || 0 });
+      if (my !== token) return;   // a newer request superseded this one
+      body.replaceChildren();
+      for (const note of d.notes ?? []) body.append(h("div", "msg warn", note));
+      if (d.problems) {
+        body.prepend(...d.problems.map((p) => h("div", "msg error", p)));
+        return;
+      }
+      const sm = d.summary, t = d.buses, sc = d.scan!;
+      body.prepend(headline(sm.words, sm.verdict === "over" ? "bad" : sm.verdict === "ok" ? "ok" : ""));
+      if (sm.verdict !== "none") {
+        const worst = t[sm.worst_bus! - 1]!;
+        body.append(cards([
+          ["Converters", String(d.converters.length), `${fmt(d.converters.reduce((a, x) => a + x.mw, 0), 1)} MW in all`],
+          ["Worst THD", `${fmt(sm.worst_thd, 2)} %`, `bus ${sm.worst_bus}, limit ${sm.limit} %`, sm.worst_thd! > sm.limit!],
+          ["Buses over a limit", String(sm.over.length), `of ${t.length}`, sm.over.length > 0],
+          ["Largest order there", nth(n(worst.Largest)), `${fmt(worst["Largest (%)"], 2)} % (limit ${fmt(worst["Limit one (%)"], 1)} %)`,
+            n(worst["Largest (%)"]) > n(worst["Limit one (%)"])],
+        ]));
+        const [left, right] = cols2(body);
+        left.append(table(t.map((r) => ({ ...r, Largest: nth(n(r.Largest)), OK: r.OK ? "yes" : "no" })), { cols: HARM_COLS,
+          rename: HARM_NAMES, bad: (r) => r.OK === "no", maxHeight: 560,
+          digits: { kV: 1, "V1 (pu)": 3, "THD (%)": 2, "Limit (%)": 1, "Largest (%)": 2, "Limit one (%)": 1 } }));
+        const names = t.map((x) => String(x.Bus));
+        const lims = [...new Set(t.map((x) => n(x["Limit (%)"])))];
+        right.append(barChart(names, t.map((x) => n(x["THD (%)"])), {
+          title: "Voltage distortion (THD) per bus", yLabel: "THD (%)", digits: 2, from: 0,
+          lines: lims.length === 1 ? [{ y: lims[0]!, label: `limit ${lims[0]} %` }] : [],
+          tone: (_v, i) => (t[i]!.OK ? "" : "bad") }));
+        const j = sc.bus - 1, one = n(t[j]!["Limit one (%)"]);
+        right.append(barChart(d.orders.map(String), d.vh[j]!, {
+          title: `Spectrum at bus ${sc.bus}: each order's share of the voltage`, yLabel: "% of the voltage", digits: 2, from: 0,
+          lines: [{ y: one, label: `limit ${one} %` }], tone: (v) => (v > one ? "bad" : "") }));
+      }
+      body.append(section(`Frequency scan at bus ${sc.bus}`), h("p", "cap", sc.words),
+        lineChart(sc.h, [{ name: `Bus ${sc.bus}`, y: sc.z_ohm }], {
+          xLabel: `Order (multiples of ${d.freq} Hz)`, yLabel: "Impedance (ohm)", height: 300 }),
+        h("p", "cap", "The impedance the network shows to a current fed in at that bus, order by order. A peak is a "
+          + "parallel resonance, usually a capacitor bank against the supply's reactance (near order √(Sk / Qc)): a harmonic "
+          + "current close to it makes a large voltage. Without capacitors or cables the curve only rises."));
+      if (sc.peaks.length) {
+        body.append(table(sc.peaks.map((p) => ({ Order: p.h, "Frequency (Hz)": p.h * d.freq, "Impedance (ohm)": p.z_ohm })),
+          { digits: { Order: 1, "Frequency (Hz)": 0, "Impedance (ohm)": 2 } }));
+      }
+      if (d.converters.length) {
+        body.append(section("Converters"), table(d.converters.map((x) => ({ Bus: x.bus, "Load (MW)": x.mw, Pulses: x.pulse,
+          [`Current at ${d.freq} Hz (A)`]: x.i1_a, "Current distortion (%)": x.thd_i })),
+        { digits: { "Load (MW)": 2, [`Current at ${d.freq} Hz (A)`]: 1, "Current distortion (%)": 1 } }));
+      }
+      body.append(h("p", "cap", "Method: harmonic penetration. The load flow gives every converter's current; each "
+        + "converter then feeds in the currents of an ideal converter, I1 / h at orders 5, 7, 11, 13 ... (6-pulse) or 11, "
+        + "13, 23, 25 ... (12-pulse) up to the 49th, and the network is solved once at every order: lines and transformers "
+        + "R + jhX with their charging, capacitors, the rest of every load as a resistance beside a reactance, generators "
+        + "behind x''d and grid connections behind their fault level (Data tables > Short circuit). Limits: IEEE 519 "
+        + "voltage limits by nominal voltage (8 % THD up to 1 kV, 5 % to 69 kV, 2.5 % to 161 kV, 1.5 % above; one order "
+        + "5 / 3 / 1.5 / 1 %). 1 / h is the upper bound of a real converter, so real distortion is somewhat lower. Not "
+        + "included: skin effect, long-line corrections, triplen and even orders, filters."),
+      h("p", "cap", "Converter loads are under Network > Data tables > Converters, or the Converter tool (H) on the "
+        + "diagram, which also shows the distortion and the harmonic currents there."));
+    } catch (e) {
+      report(e, "Harmonics");
+    }
+  };
+  const ask = (wait: number) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void refresh(), wait);
+  };
+  for (const i of [at, kv]) i.addEventListener("change", () => ask(0));
+  const draw = (s: State) => {
+    if (s.activeDoc !== "harmonics" || s.case === seen) return;
     const first = seen === null;
     seen = s.case;
     if (!s.case) {
@@ -864,6 +975,7 @@ const SHUNT_COLS = ["Bus", "Gs", "Bs"];
 const SOLAR_COLS = ["Bus", "Solar"];
 const SC_BUS_COLS = ["Bus", "Type", "Sk", "Sr", "Xd", "K0"];   // short-circuit data of the sources (iec60909.py)
 const MOTOR_COLS = ["Bus", "Motor", "Starter"];                  // induction motors to start (motors.py)
+const CONV_COLS = ["Bus", "Pd", "Conv", "Pulse"];                 // converter loads (harmonics.py)
 const DAY_COLS = ["Hour", "Load %", "Sun %"];
 
 /** Column headers with the units of the case (per unit or actual). */
@@ -877,7 +989,7 @@ function unitLabels(c: CaseData): Record<string, string> {
     B: `B (${act ? "µS" : "pu"})`, Tap: "Tap", Shift: "Shift (°)", Rate: "Rate (MVA)",
     InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
     Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
-    Motor: `Motor rated (${p})`, Starter: "Starter",
+    Motor: `Motor rated (${p})`, Starter: "Starter", Conv: `Converter load (${p})`, Pulse: "Pulses (6 or 12)",
     Sk: "Grid Sk'' (MVA)", Sr: "Rating Sr (MVA)", Xd: "x''d (pu on Sr)", K0: "Z0 / Z1", Vector: "Vector group",
   };
 }
@@ -937,9 +1049,9 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
 registerDoc("case-tables", (el) => {
   const head = h("div");
   const probs = h("div", "tbl-probs");
-  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches",
-    "Generators", "Loads", "Shunts", "Solar", "Motors", "Short circuit", "Day profile"], "tables") as [HTMLElement, HTMLElement,
-    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, convBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches",
+    "Generators", "Loads", "Shunts", "Solar", "Motors", "Converters", "Short circuit", "Day profile"], "tables") as [HTMLElement,
+    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
   // the default day (GET /api/day): what a case without curves of its own follows
   let dayDefault: Required<Day> | null = null;
   get<Required<Day>>("/api/day").then((d) => {
@@ -1011,7 +1123,7 @@ registerDoc("case-tables", (el) => {
     const at = c.bus.map((b, i) => [b, i] as const).filter(([b]) => has(b)).map(([, i]) => i);
     const rows = at.map((i) => ({ ...c.bus[i]!, Bus: i + 1 }));
     const ed = rowEditor(rows, cols, () => {}, {
-      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : ["Bus"], labels,
+      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : kind === "conv" ? ["Bus", "Pd"] : ["Bus"], labels,
       select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : kind === "motor" ? { Starter: STARTERS.map(([id]) => id) } : {},
       numeric: cols.filter((x) => x !== "Type" && x !== "Starter"),
       cell: (r, col, v) => act(() => editBus(cur(), at[r]!, { [col]: v }), true),
@@ -1108,6 +1220,11 @@ registerDoc("case-tables", (el) => {
       + "6 x rated current; Star-delta a third of it; Autotransformer at 65 %, 0.42 of it). The load flow and Run leave "
       + "them out: a motor already running belongs in Pd. Start one with the Motor tool (M) on the diagram or its bus's "
       + "Properties."));
+    busView(convBox, c, "conv", CONV_COLS, (b) => n(b.Conv) > 0,
+      { Conv: act_ ? CONV_SIZE * c.settings.base : CONV_SIZE, Pulse: 6 }, () => ({ Conv: 0, Pulse: null }), L);
+    convBox.prepend(h("p", "cap", "Converter loads: how much of each bus's load (Pd) is drawn through a converter, and its "
+      + "pulse number. It is part of Pd, so it cannot be more than Pd and the load flow does not change. See what the "
+      + "harmonics do under Power quality > Harmonics, or with the Converter tool (H) on the diagram."));
     // short circuit: what feeds a fault. A generator row is every Slack / PV bus; a grid
     // connection (Sk) can sit on any bus and replaces the machine there
     busView(scBox, c, "grid", SC_BUS_COLS, (b) => b.Type !== "PQ" || n(b.Sk) > 0,
@@ -1146,13 +1263,13 @@ registerDoc("case-tables", (el) => {
       const prev = shown;
       shown = s.case;
       if (!s.case) {
-        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, scBox, dayBox]) b.replaceChildren();
+        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, motorBox, convBox, scBox, dayBox]) b.replaceChildren();
         notice(probs, "No case loaded.");
         return;
       }
       const sameShape = !!prev && prev.bus.length === s.case.bus.length && prev.lines.length === s.case.lines.length
         && prev.settings.qlim === s.case.settings.qlim && prev.settings.units === s.case.settings.units
-        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar", "Bank", "Motor"].every((k) =>
+        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar", "Bank", "Motor", "Conv"].every((k) =>
           (Number(b[k]) === 0) === (Number(s.case!.bus[i]?.[k]) === 0) && (k !== "Type" || b[k] === s.case!.bus[i]?.[k])));
       if (!(writing && sameShape)) build(s.case);
     }

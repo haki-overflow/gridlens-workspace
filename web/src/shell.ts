@@ -536,7 +536,8 @@ const NEXT: Record<string, [string, string]> = {
   network: ["Solved. Next: look at the results.", "solve"],
   solve: ["Next: check what happens if a line fails.", "safety"],
   safety: ["Next: short-circuit currents.", "faults"],
-  faults: ["Next: see the maths step by step.", "working"],
+  faults: ["Next: harmonics from converter loads.", "quality"],
+  quality: ["Next: see the maths step by step.", "working"],
   working: ["Finished? Download the results from Solve > Report and download.", "solve"],
 };
 
