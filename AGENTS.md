@@ -217,3 +217,6 @@ LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Ser
 - `.github/workflows/tests.yml` runs on every push and pull request: job `python` (Python 3.13, `pip install -r requirements.txt`, `python -m pytest -q`, about 1 min) and job `web` (Node 22, `npm ci`, `npm run build` = tsc + vite). The browser checks (tools/walkthrough.py, live_check.py) are not in CI: they need the server and Chromium; run them by hand before a push.
 - README badge: `tests.yml/badge.svg?branch=v3.5`. The default branch is v1.0, which has no workflow, so the badge names the version branch: change `?branch=` with every version bump (with web/package.json, api/server.py and shell.ts).
 
+## v3.6: validation report
+- `tools/validation_report.py`: `measure(case)` solves each case in reference_pf.json as the app does (taps and shunts on, NR to 1e-10, DC, `solve_case` for generators) and gives the largest |V|, angle, DC angle, generator P and Q differences from MATPOWER plus size, iterations and solve time (fastest of five). Exits non-zero outside the tolerances of tests/test_reference.py; `--write` writes docs/VALIDATION.md (README links it). Run it again after any solver change and commit the new report. Measured in v3.6: |V| 2.4e-12 pu, angle 1.4e-10 deg, P 4.6e-9 MW, Q 6.3e-9 MVAr worst: the rounding of the stored reference.
+

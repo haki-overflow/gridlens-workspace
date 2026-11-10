@@ -1,4 +1,4 @@
-# Notes for the next session (v3.5 DONE: CI with a test badge; next is roadmap item 4 -> FABLE 5.2)
+# Notes for the next session (v3.6 DONE: validation report; next is roadmap item 4 -> FABLE 5.2)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -14,6 +14,12 @@ it respond live. The user is new to power systems: keep each feature simple and 
 - UI = TypeScript web workspace (web/src); engine stays Python (numpy/scipy); Streamlit app to be
   retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
 - Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
+
+## DONE in v3.6 (Opus 5.5, 2026-11-10), branch v3.6 pushed
+- Validation report (roadmap "alongside, early"): docs/VALIDATION.md made by
+  tools/validation_report.py, GridLens vs MATPOWER on case9 ... case118, all to round-off.
+  Not done: pandapower comparison (would need pandapower as a dev tool: ask first).
+- Opus items still open: Excel input template (user: "for now excel"), installer packaging.
 
 ## DONE in v3.5 (Opus 5.5, 2026-11-10), branch v3.5 pushed
 - CI on GitHub Actions (roadmap "alongside, early"): python tests + web build on every push, badge
