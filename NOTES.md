@@ -1,4 +1,31 @@
-# Notes for the next session (v3.6: roadmap item 4, IEC 60909 short circuit, DONE by Fable 5.2; next is item 5)
+# Notes for the next session (v3.6: roadmap item 5, motor starting, DONE by Opus 5.5; next is item 6 -> Fable 5.2)
+
+## DONE: roadmap item 5, induction motor starting (Opus 5.5, 2026-11-10), on v3.6, pushed
+Engine `motors.py` (three load flows: before / starting at standstill / running; dip per bus,
+verdict), `/api/motorstart`, and the web part: the Motor tool (M) on the diagram (motor symbol,
+Before / Starting / Running, labels with the dip, chip with the motor's voltage, starting kA,
+torque and the verdict, Replay, Clear), a Motor group in a bus's Properties, Data tables > Motors,
+Motor / Starter columns in the Excel template. Details: AGENTS.md "Induction motor starting".
+- Decisions made without asking (tell the user if they come up): a motor is NOT part of the load
+  flow (a running motor belongs in Pd; the Motor column is only the motor to start, so it never
+  makes Run stale); fixed constants (6 x rated current at pf 0.3, eff 0.95, pf 0.88, locked-rotor
+  torque 1.5 x rated); limits 0.80 pu at the motor and 10 % dip elsewhere; starters DOL,
+  star-delta, 65 % autotransformer (no soft starter: it limits current, not a fixed impedance);
+  tap changers and banks held while it starts; the start uses the case as entered, not the hour
+  of the day; a new motor is 0.05 pu (5 MW on 100 MVA).
+- Example to show: tests/data/case30.m, Motor tool (M), click bus 26: 0.972 -> 0.796 pu, dip
+  18.1 %, 4.8 x rated current, torque 95 %, too deep; Properties > Starter Star-delta: 0.906 pu,
+  dip 6.8 %, starts. Bus 8: dip 2.9 %, starts.
+- 365 tests pass; live_check 60 fps; walkthrough parts 1-10 pass, except the case118 slider gate
+  again (120-191 ms max here). Measured old (d96105f) vs new in the same container, 27 steps each:
+  medians 101 / 100 ms old, 112 / 93 ms new: no regression, the container is slow.
+- Fixed on the way: walkthrough part 7 read Run's results from localStorage before they were
+  saved (flaky "Cannot read properties of null (reading 'res')").
+- Left out on purpose (offer, do not build unasked): run-up in time (inertia, torque-speed curve,
+  acceleration time), soft starter, several motors started together / in sequence, motor
+  contribution in the IEC 60909 short circuit, a table page of the dips.
+- NEXT: roadmap item 6, harmonics / power quality, marked "-> Fable 5.2". By the handoff rule
+  this Opus session stops here: switch the model to Fable 5.2, /clear, "continue from NOTES.md".
 
 ## DONE: roadmap item 4, IEC 60909 short circuit (Fable 5.2, 2026-11-10), on v3.6, pushed
 Engine (`iec60909.py`), API (`/api/shortcircuit`, `/api/shortcircuit/fault`) and the web part:
@@ -25,8 +52,7 @@ Vector on Branches. Details: AGENTS.md "Short circuit to IEC 60909".
 - Left out on purpose (offer, do not build unasked): a Short circuit group in Properties, max /
   min choice on the diagram, fault impedance Zf, motors, per-generator power factor, breaker
   rating check (Ib against a breaker kA column), bad short-circuit cells marked in the Data tables.
-- NEXT: roadmap item 5, induction motor starting (voltage dip). Not marked "-> Fable 5.2": by the
-  handoff rule the user switches back to Opus / Sonnet for it (ask which, it has live UI work).
+- (done) roadmap item 5, induction motor starting (Opus 5.5).
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -174,7 +200,7 @@ diagram. Run holds them where they settled for N-1 and the P-V curve. Details: A
 2. (done in v3.2) 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
 3. (done in v3.3) Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
 4. (done in v3.6) Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY]
-5. Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
+5. (done in v3.6) Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
 6. Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY] -> Fable 5.2
 7. Power converters / HVDC links. [CERN/DESY, HVDC firms] -> Fable 5.2 for the AC/DC solve
 8. Cables + UPS / backup supply (reliability). [CERN/DESY]
