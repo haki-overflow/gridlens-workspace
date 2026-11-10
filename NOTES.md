@@ -233,9 +233,10 @@ tools, undo, layout, workspace shell, jobs API).
   clone: git clone --branch v2.10 --single-branch https://github.com/haki-overflow/GridLens.git
 
 ## Rules from the user
-- Versions: every change bumps the version by 0.1 and gets its own branch from the previous one:
-  v2.0 -> v2.1 -> v2.2 ... Bump web/package.json, api/server.py (FastAPI version) and the brand
-  label in web/src/shell.ts. Never push to an older branch.
+- Branches (user, 2026-11-10, replaces the old rule): NO new branch per change. Keep committing on
+  the current branch (v3.6 since 2026-11-10) and push it. Versions up to v3.6 each had their own
+  branch (v2.0 ... v3.6); never push to those older ones. The app version stays 3.6 until the user
+  says otherwise (web/package.json, api/server.py, web/src/shell.ts, README badge ?branch=).
 - Work autonomously, small commits, push after each; tell the user briefly what changed.
 - Keep the theme.css palette exactly as is. Ask before any new dependency.
 - scipy is in (v2.1: requirements.txt, AGENTS.md dependency list).
