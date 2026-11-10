@@ -1,5 +1,7 @@
 # CAPSA — Power System Analysis
 
+[![tests](https://github.com/haki-overflow/GridLens/actions/workflows/tests.yml/badge.svg?branch=v3.5)](https://github.com/haki-overflow/GridLens/actions/workflows/tests.yml)
+
 A Python tool that solves an N-bus power system and turns the results into something readable: load flow by three classical methods, an N-1 contingency sweep, a three-phase fault study, and plots plus a plain-English summary. It was built for Hacktoberfest and uses only open-source libraries and open-weight models: the solver does every calculation, and a local Gemma model served by LM Studio only explains the numbers it is given.
 
 ## Features
