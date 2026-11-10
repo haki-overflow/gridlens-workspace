@@ -23,7 +23,7 @@ supply, Data tables > Backup supply and four Branches columns, Excel columns. De
   counts interruptions as power quality), no eighth view; tool key E.
 - Example to show: tests/data/case30.m, Power quality > Reliability of supply: 2149 MWh/yr, bus 8 out
   longest (64 h/yr); bus 26 (radial behind 25-26) gets a UPS of 24 h in its Properties: its hours drop
-  from 4 to 0.0; open the breaker of 25-26 on the diagram: bus 26 dark, "on UPS (24 h)". Cable tool from
+  from 4 to 0.2 h/yr (8 h repairs rarely outlast 24 h); open the breaker of 25-26 on the diagram: bus 26 dark, "on UPS (24 h)". Cable tool from
   bus 2 to bus 30: 132 kV 1-core 1000 mm2, 2 km.
 - 422 tests pass; live_check 60 fps; walkthrough parts 1-13 pass, except the case118 slider gate
   again (122 ms, gate 100): the container, as in the four packages before.
