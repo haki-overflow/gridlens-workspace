@@ -1,4 +1,4 @@
-# Notes for the next session (v3.2 IN PROGRESS: 24 h timeline, engine part done, see below)
+# Notes for the next session (v3.2 DONE: 24 h day with solar; next is roadmap item 3)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -19,8 +19,7 @@ it respond live. The user is new to power systems: keep each feature simple and 
 - DELETE case300, case1354pegase, case2383wp and the tests built on them (test_reference.py rows,
   test_n1.py tables, test_live.py case2383wp gate, GRIDLENS_BIG test). Answered: yes. Do it as its
   own small step when the user says go (not mid-feature).
-- v3.1 and v3.2 are Fable 5.2 work. v3.1 is done (Fable). The rest of v3.2 (plan below) stays for
-  Fable: an Opus/Sonnet session must not continue it; tell the user to switch to Fable.
+- v3.1 and v3.2 were Fable 5.2 work; both are done.
 
 ## v3.0 = live mode (approved plan; done)
 Full plan: /root/.claude/plans/continue-from-notes-md-matlab-bubbly-chipmunk.md (may be gone in a
@@ -76,47 +75,33 @@ happened (Replay, Close all breakers); the outcome goes to Messages. Details: AG
   inverse-time curves, generator trips and MW limits, under-frequency load shedding, a cascade
   table view (step, branch, loading, lost MW) with CSV export.
 
-## v3.2 = 24 h load + solar timeline (roadmap item 2; IN PROGRESS, Fable 5.2, 2026-11-09)
-The user sent the "Questions for you" screenshots on Fable after /clear: taken as "continue" (the
-model question). The delete-big-cases question is STILL not answered: nothing deleted.
-DONE on branch v3.2 (from v3.1), pushed: version bump 3.2 (package.json, server.py, shell.ts; do
-NOT touch package-lock.json, its version is 1.3.0), timeline.py (profile / share / solar / at_hour
-/ state / day; ran by hand on case30 and case118: 96 points in 0.7-0.9 s, 1.4 s with a breaker
-open), "Solar" added to topics.BUS_MW (actual units). NO TESTS YET for timeline.py.
-Model: the case as entered = peak (load 100 %, no sun). Bus column Solar = solar peak (pu like
-Pd), negative load at unity pf. Day = 24 hourly load and sun shares (defaults LOAD, SUN in
-timeline.py), straight line between hours; generators stay as set, Slack covers the rest.
-PLAN for the rest (small commits, one each):
-1. tests/test_timeline.py: share interpolation + wrap, at_hour (hour 19 = as entered, noon solar
-   subtracted, Qd scaled), profile errors, day() row at 19:00 equals /api/loadflow numbers, open
-   breaker gives trips / dead.
-2. API: Case.day Optional {load, sun} (bad profile -> 422 problem); `hour` query on /api/loadflow
-   and /api/cascade (apply timeline.at_hour after _prep; no hour = as today, golden unchanged);
-   POST /api/timeline(?soft=true) -> {base, load, sun, rows: day()}; GET /api/day -> defaults.
-   Run / /api/study stay on the case as entered (say so in the hint).
-3. app.ts: CaseData.day?, State.hour (null = day off); live requests add &hour=; live sig =
-   caseSig + day + hour (wantLive must also notice an hour change; caseSig itself unchanged so
-   Run staleness does not move); day series kept like the live answer (daySeries / onDay, one
-   request in flight, debounced ~300 ms, only while hour !== null and live).
-4. Toolbar: Day toggle (data-testid day; disabled when Live is off).
-5. canvas.ts: day bar as a sibling under the wrap (`.canvas-wrap.day { bottom: ~90px }`, the
-   ResizeObserver refits): Play button (15 min per 250 ms, held by Pause, loops), clock, readout
-   (Load / Solar / Slack MW, losses), SVG strip chart of load_mw and solar_mw with red marks
-   (over, dead, not ok) and amber marks (low / high voltage), a transparent range input over it
-   (data-testid hour, 0-24 step 0.25, 16 px wider than the chart so the thumb centre lines up).
-   Cascade works at any hour by itself (hour goes to /api/cascade).
-6. Solar on the diagram: PV-module glyph at the bar (left end, above), Hit kind "solar", tool
-   Solar (key S: click a bus, Solar 0.2 pu), Delete sets Solar 0; Properties: "Solar peak" field
-   + slider (slider() key type gets "Solar"); Data tables: Solar sub-tab via busView, and a Day
-   profile sub-tab (rowEditor, 24 rows Hour / Load % / Sun %, Reset to default; one undo step).
-7. tools/walkthrough.py part 6 (case30: Day on, scrub to 12:00 and 19:00, overload mark at
-   19:00 with solar off: line at 108.8 %, Play, Day off), live_check still 60 fps, AGENTS.md
-   "v3.2" section + layout line for timeline.py, this file, full suite, push.
-Tokens only for colours (theme.css); no new dependency.
+## v3.2 = 24 h load + solar timeline (roadmap item 2; DONE by Fable 5.2, 2026-11-10), branch v3.2 pushed
+Day toggle in the toolbar (needs Live): a bar under the diagram with Play, the clock, Load / Solar /
+Slack / Losses in MW and a strip chart of the day; drag along the chart to move the clock and the
+diagram shows the load flow of that moment. Solar tool (S) puts panels on a bus (bus column Solar =
+peak). Data tables have Solar and Day profile tabs. Details: AGENTS.md "v3.2".
+- Model: the case as entered = evening peak (19:00, loads 100 %, no sun). 24 hourly load and sun
+  shares, straight line between hours; generators stay as set, the Slack covers the rest (it goes
+  negative at night on case30: the bar says so). Run / the full study stay on the case as entered.
+- Decisions made without asking (tell the user if they come up): Day opens at 19:00 so nothing
+  jumps; adding solar does not make Run's results stale (Run ignores solar); the solar symbol hangs
+  from the right end of the bar, below (left-above is where the bus label is); the diagram is not
+  refitted when the bar appears (press Fit); a bad Day profile cell (text, negative) is put back.
+- Example to show: tests/data/case30.m, Day on: red marks on the chart around 17:00-21:00 (one line
+  at 109 %); Solar tool on bus 8, drag to 12:00: solar 20 MW, losses 2.4 -> 1.6 MW. With the breaker
+  of line 10-22 open: 5 trips at 19:00, none at 03:00.
+- 317 tests pass (+1 optional); walkthrough parts 1-6 and live_check (60 fps) pass.
+- Ideas left out on purpose (offer, do not build unasked): different profiles per bus (homes /
+  industry), wind, a battery (needs state carried between hours), cloudy-day presets, generator
+  dispatch following the load, a table / CSV export of the day's rows, weekday vs weekend.
+- STILL NOT DONE: delete case300 / case1354pegase / case2383wp and their tests (decided yes, see
+  DECIDED above): its own small step when the user says go.
+- Next: roadmap item 3, tap changers (ULTC) + switched shunts. Not marked Fable: ask the user
+  which model (they wanted Fable for UI work; this one is mostly engine + a little UI).
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. (done in v3.1) Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
-2. 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
+2. (done in v3.2) 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
 3. Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
 4. Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY] -> Fable 5.2
 5. Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
