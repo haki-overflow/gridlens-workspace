@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 import base64
 
+import cables
 import cascade as cascade_study
 import controls
 import dclink
@@ -32,6 +33,7 @@ import formats
 import harmonics
 import jobs
 import motors
+import reliability
 import timeline
 import topics
 import working as W
@@ -106,6 +108,15 @@ class HarmIn(BaseModel):
     kv: float = Field(33.0, description="Nominal kV of the buses that have none (limits, A)")
     scan: Optional[int] = Field(None, description="Bus (row, 1-based) for a frequency scan; 0 = "
                                 "the most distorted bus (bus 1 without converters)")
+
+
+class CableIn(BaseModel):
+    type: str = Field(..., description="A name from /api/cables")
+    km: float = Field(..., description="Length in km")
+    kv: float = Field(..., description="Base kV of the buses it joins")
+    base: float = Field(100.0, description="System base MVA")
+    freq: float = Field(50.0, description="Frequency in Hz")
+    units: Literal["pu", "actual"] = "pu"
 
 
 class SeqFaultIn(BaseModel):
@@ -740,6 +751,60 @@ def harmonic_study(body: HarmIn, soft: bool = False):
         "orders": out["orders"], "buses": buses, "vh": out["vh"], "branches": branches,
         "converters": out["converters"], "summary": out["summary"], "scan": scan,
         "notes": notes, "base": base, "freq": case.settings.freq}))
+
+
+@app.get("/api/cables")
+def cable_types():
+    """The cable library (cables.py): name, rated kV, r and x (ohm/km, x at
+    50 Hz), c (uF/km), amps."""
+    return {"types": [{"name": k, "kv": v[0], "r": v[1], "x": v[2], "c": v[3], "amps": v[4]}
+                      for k, v in cables.TYPES.items()]}
+
+
+@app.post("/api/cable")
+def cable(body: CableIn):
+    """R, X, B and Rate (MVA) of km of a library cable, in the case's units
+    (per unit on base MVA, or ohm and uS), and notes (a type rated for
+    another voltage). A bad type, length or kV is a 422."""
+    try:
+        out = cables.params(body.type, body.km, body.kv, body.base, body.freq, body.units)
+    except ValueError as e:
+        raise Problems([str(e)]) from None
+    return {**out, "notes": cables.notes(body.type, body.kv)}
+
+
+@app.post("/api/reliability")
+def reliability_study(case: Case, soft: bool = False):
+    """Reliability of supply (reliability.py): every branch in service fails
+    (branch columns Fail per year and Repair hours, defaults by kind), the
+    overload relays act (as /api/cascade), and the buses left dark lose
+    supply for the repair. buses: per bus the load, UPS hours (bus column
+    Ups), failures and hours a year without supply, what reaches the load
+    past the UPS, availability and energy not supplied; outages: per branch
+    (ranked by energy not supplied) the buses it cuts off; lost: branch row
+    (1-based) -> bus numbers; dark: buses without supply in the case as
+    given; over: branches above their rating as given; summary; defaults
+    (fail, repair per kind). Open breakers are accepted; DC links are held
+    at 1 pu as in the cascade and do not fail. ?soft=true as /api/loadflow."""
+    base = case.settings.base
+    try:
+        b0, l, notes = _prep(case, open_ok=True)
+        probs = reliability.check(b0, l)
+        if probs:
+            raise Problems(probs, notes)
+        b = dclink.fold(b0, l, dclink.points(l))
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    out = _guard(lambda: reliability.study(b, l, base, case.settings.qlim,
+                                           load=b0["Pd"].to_numpy(float) * base), "Reliability")
+    return JSONResponse(to_json({
+        "buses": out["buses"], "outages": out["outages"],
+        "lost": {str(k + 1): [int(i) + 1 for i in v] for k, v in out["lost"].items()},
+        "dark": [int(i) + 1 for i in out["dark"]], "over": [int(k) + 1 for k in out["over"]],
+        "summary": out["summary"], "notes": notes, "base": base,
+        "defaults": {k: {"fail": f, "repair": r} for k, (f, r) in reliability.DEFAULTS.items()}}))
 
 
 @app.post("/api/seqfault")
