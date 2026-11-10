@@ -1,4 +1,36 @@
-# Notes for the next session (v3.6: roadmap item 5, motor starting, DONE by Opus 5.5; next is item 6 -> Fable 5.2)
+# Notes for the next session (v3.6: roadmap item 6, harmonics, DONE by Fable 5.2; next is item 7 -> Fable 5.2 for the AC/DC solve)
+
+## DONE: roadmap item 6, harmonics / power quality (Fable 5.2, 2026-11-10), on v3.6, pushed
+Engine `harmonics.py` (harmonic penetration: the ideal converter's I1 / h currents, the network
+solved once at each order to the 49th; THD per bus against IEEE 519, branch currents, frequency
+scan), `/api/harmonics`, and the web part: the Converter tool (H) on the diagram (converter symbol,
+THD on every bus, A on the branches, chip with the worst bus, order select, Results, Clear), a
+Converter group in a bus's Properties, Data tables > Converters, the new view Power quality >
+Harmonics (table, THD chart, spectrum, frequency scan), Conv / Pulse columns in the Excel template.
+Details: AGENTS.md "Harmonics from converter loads".
+- Decisions made without asking (tell the user if they come up): a converter is PART of the bus's
+  load (Conv <= Pd, the load flow and Run do not change; only the tool on a bus with no load adds
+  one, 0.05 pu); the ideal 1 / h spectrum to the 49th (the upper bound: real converters are lower
+  at high orders, so THD here is pessimistic and the spectrum looks flat); the converter draws its
+  share at the load's own power factor; generators behind x''d from the short-circuit columns with
+  R = 0.1 X; loads as R beside L; voltage limits only (no current / TDD limits); buses without a
+  kV count as 33 kV; a seventh view "Power quality" in the workflow list; the harmonics use the
+  case as entered, not the hour of the day; the fault, the motor start and the harmonics replace
+  each other on the diagram.
+- NOT checked against IEEE 519 itself (paid document): the limit table is from memory of the 2014
+  edition, table 1. The user should confirm it or supply the document.
+- Example to show: tests/data/case30.m, Converter tool (H), click bus 26 (3.5 MW): THD 10.1 % at
+  bus 26 (limit 2.5 % at 135 kV), 2 buses over, 5th alone 2.63 %; Properties > Pulses 12-pulse:
+  7.1 %. A capacitor (C) on bus 26 puts a resonance in the scan (Power quality > Harmonics).
+- 388 tests pass; live_check 60 fps; walkthrough parts 1-11 pass, except the case118 slider gate
+  again (127 ms max here, gate 100; the full test suite was running beside it): the container,
+  as measured in the motor notes below, not this work (harmonics ask nothing while not shown).
+- Left out on purpose (offer, do not build unasked): typical / measured spectrum per converter,
+  passive filters, IEEE 519 current limits (TDD), harmonics along the day, skin effect and long
+  lines, triplen orders, capacitor overload check, CSV export.
+- NEXT: roadmap item 7, power converters / HVDC links, marked "-> Fable 5.2 for the AC/DC solve":
+  stay on Fable 5.2 for the engine; ask the user how much of its UI Fable should do.
+
 
 ## DONE: roadmap item 5, induction motor starting (Opus 5.5, 2026-11-10), on v3.6, pushed
 Engine `motors.py` (three load flows: before / starting at standstill / running; dip per bus,
@@ -24,8 +56,7 @@ Motor / Starter columns in the Excel template. Details: AGENTS.md "Induction mot
 - Left out on purpose (offer, do not build unasked): run-up in time (inertia, torque-speed curve,
   acceleration time), soft starter, several motors started together / in sequence, motor
   contribution in the IEC 60909 short circuit, a table page of the dips.
-- NEXT: roadmap item 6, harmonics / power quality, marked "-> Fable 5.2". By the handoff rule
-  this Opus session stops here: switch the model to Fable 5.2, /clear, "continue from NOTES.md".
+- (done) roadmap item 6, harmonics (Fable 5.2).
 
 ## DONE: roadmap item 4, IEC 60909 short circuit (Fable 5.2, 2026-11-10), on v3.6, pushed
 Engine (`iec60909.py`), API (`/api/shortcircuit`, `/api/shortcircuit/fault`) and the web part:
@@ -201,7 +232,7 @@ diagram. Run holds them where they settled for N-1 and the P-V curve. Details: A
 3. (done in v3.3) Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
 4. (done in v3.6) Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY]
 5. (done in v3.6) Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
-6. Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY] -> Fable 5.2
+6. (done in v3.6) Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY]
 7. Power converters / HVDC links. [CERN/DESY, HVDC firms] -> Fable 5.2 for the AC/DC solve
 8. Cables + UPS / backup supply (reliability). [CERN/DESY]
 Alongside, early: CI on GitHub Actions with a test badge, and a validation report (GridLens vs
