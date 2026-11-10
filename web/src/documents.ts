@@ -1,6 +1,6 @@
 // Documents: registry, study views, textbook wizard.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { DEFAULT_SETTINGS, NEW_BUS, NEW_LINE, TEACH_MAX, addBus, addLine, delBus, delLine, editBus, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Rec, type State, type Study } from "./app";
+import { DEFAULT_SETTINGS, NEW_BUS, NEW_LINE, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
 import { barChart, phasorDiagram, stackedPlot } from "./charts";
 import { type DocDef } from "./shell";
 import { NEED_RUN, cards, cols2, csv, download, field, fmt, h, headline, matrix, notice, numIn, section, selectIn, subtabs, table, title, zip } from "./ui";
@@ -779,6 +779,8 @@ const busCols = (c: CaseData) => ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", 
 const GEN_COLS = ["Bus", "Type", "V", "Pg", "Qg", "Qmin", "Qmax"];
 const LOAD_COLS = ["Bus", "Pd", "Qd"];
 const SHUNT_COLS = ["Bus", "Gs", "Bs"];
+const SOLAR_COLS = ["Bus", "Solar"];
+const DAY_COLS = ["Hour", "Load %", "Sun %"];
 
 /** Column headers with the units of the case (per unit or actual). */
 function unitLabels(c: CaseData): Record<string, string> {
@@ -789,7 +791,7 @@ function unitLabels(c: CaseData): Record<string, string> {
     Qg: `Qg (${q})`, Qmin: `Qmin (${q})`, Qmax: `Qmax (${q})`, Gs: `Gs (${act ? "MW" : "pu"})`,
     Bs: `Bs (${act ? "MVAr" : "pu"})`, R: `R (${act ? "Ω" : "pu"})`, X: `X (${act ? "Ω" : "pu"})`,
     B: `B (${act ? "µS" : "pu"})`, Tap: "Tap", Shift: "Shift (°)", Rate: "Rate (MVA)",
-    InService: "In service", Kind: "Kind",
+    InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
   };
 }
 
@@ -842,8 +844,15 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
 registerDoc("case-tables", (el) => {
   const head = h("div");
   const probs = h("div", "tbl-probs");
-  const [busBox, lineBox, genBox, loadBox, shuntBox] = subtabs(el, ["Buses", "Branches", "Generators",
-    "Loads", "Shunts"], "tables") as [HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, dayBox] = subtabs(el, ["Buses", "Branches", "Generators",
+    "Loads", "Shunts", "Solar", "Day profile"], "tables") as [HTMLElement, HTMLElement, HTMLElement, HTMLElement,
+    HTMLElement, HTMLElement, HTMLElement];
+  // the default day (GET /api/day): what a case without curves of its own follows
+  let dayDefault: Required<Day> | null = null;
+  get<Required<Day>>("/api/day").then((d) => {
+    dayDefault = d;
+    if (shown) buildDay(shown);
+  }).catch((e) => report(e, "The default day"));
   el.prepend(head, probs);
   const foot = h("p", "cap");
   const wiz = h("button", "btn", "Enter textbook data...");
@@ -918,7 +927,7 @@ registerDoc("case-tables", (el) => {
     for (const inp of ed.querySelectorAll<HTMLElement>("[data-r]")) inp.dataset.r = String(at[Number(inp.dataset.r)]);
     const pick = h("select", "tb-select");
     const free = c.bus.map((b, i) => [b, i] as const).filter(([b]) => !has(b));
-    pick.append(new Option(`Add a ${kind === "gen" ? "generator" : kind} at bus...`, ""),
+    pick.append(new Option(`Add ${kind === "gen" ? "a generator" : kind === "solar" ? "solar" : `a ${kind}`} at bus...`, ""),
       ...free.map(([b, i]) => new Option(`Bus ${i + 1}${b.Name ? ` (${String(b.Name)})` : ""}`, String(i))));
     pick.addEventListener("change", () => {
       const i = Number(pick.value);
@@ -927,7 +936,36 @@ registerDoc("case-tables", (el) => {
     ed.querySelector(":scope > .btn")?.remove();   // "+ Add row": the bus picker below adds one
     const row = h("div", "tbl-add");
     row.append(pick);
-    box.replaceChildren(rows.length ? ed : h("p", "cap", `No ${kind === "gen" ? "generators" : kind + "s"} yet.`), row);
+    box.replaceChildren(rows.length ? ed : h("p", "cap", `No ${kind === "gen" ? "generators" : kind === "solar" ? "solar" : kind + "s"} yet.`), row);
+  };
+
+  /** Day profile: 24 rows, the share of the entered load and of the solar
+   *  peak at each hour, in %. An edit gives the case curves of its own. */
+  const buildDay = (c: CaseData) => {
+    if (!dayDefault) return;
+    const load = c.day?.load ?? dayDefault.load, sun = c.day?.sun ?? dayDefault.sun;
+    const pct = (v: number) => +(v * 100).toFixed(2);
+    const rows = load.map((v, k) => ({ Hour: clock(k), "Load %": pct(v), "Sun %": pct(sun[k] ?? 0) }));
+    const ed = rowEditor(rows, DAY_COLS, () => {}, {
+      name: "day", readonly: ["Hour"], numeric: ["Load %", "Sun %"],
+      cell: (k, col, v) => {
+        if (typeof v !== "number" || v < 0) return buildDay(cur());   // not a share: the old value comes back
+        const now = cur(), key = col === "Load %" ? "load" : "sun";
+        const next = { load: [...(now.day?.load ?? dayDefault!.load)], sun: [...(now.day?.sun ?? dayDefault!.sun)] };
+        next[key][k] = v / 100;
+        act(() => editDay(now, next), true);
+      },
+    });
+    const reset = h("button", "btn", "Reset to the default day");
+    reset.type = "button";
+    reset.disabled = !c.day;
+    reset.dataset.testid = "day-reset";
+    reset.addEventListener("click", () => act(() => editDay(cur(), undefined)));
+    const row = h("div", "tbl-add");
+    row.append(reset);
+    dayBox.replaceChildren(h("p", "cap", "The 24 h day (Day in the toolbar). Load %: the share of every load as "
+      + "entered, so 100 % is the case itself. Sun %: the share of each bus's solar peak that is produced. Between "
+      + "the hours the values follow a straight line. Run and the studies always use the case as entered."), ed, row);
   };
 
   const build = (c: CaseData) => {
@@ -966,6 +1004,9 @@ registerDoc("case-tables", (el) => {
       { Pd: 0, Qd: 0 }, () => ({ Pd: 0, Qd: 0 }), L);
     busView(shuntBox, c, "shunt", SHUNT_COLS, (b) => n(b.Gs) !== 0 || n(b.Bs) !== 0,
       { Bs: 0, Gs: 0 }, () => ({ Gs: 0, Bs: 0 }), L);
+    busView(solarBox, c, "solar", SOLAR_COLS, (b) => n(b.Solar) > 0,
+      { Solar: act_ ? 0.2 * c.settings.base : 0.2 }, () => ({ Solar: 0 }), L);
+    buildDay(c);
     applyMarks();
     if (at) el.querySelector<HTMLElement>(`[data-t="${at[0]}"][data-r="${at[1]}"][data-c="${at[2]}"]`)?.focus();
   };
@@ -994,13 +1035,13 @@ registerDoc("case-tables", (el) => {
       const prev = shown;
       shown = s.case;
       if (!s.case) {
-        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox]) b.replaceChildren();
+        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, dayBox]) b.replaceChildren();
         notice(probs, "No case loaded.");
         return;
       }
       const sameShape = !!prev && prev.bus.length === s.case.bus.length && prev.lines.length === s.case.lines.length
         && prev.settings.qlim === s.case.settings.qlim && prev.settings.units === s.case.settings.units
-        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs"].every((k) =>
+        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar"].every((k) =>
           (Number(b[k]) === 0) === (Number(s.case!.bus[i]?.[k]) === 0) && (k !== "Type" || b[k] === s.case!.bus[i]?.[k])));
       if (!(writing && sameShape)) build(s.case);
     }
