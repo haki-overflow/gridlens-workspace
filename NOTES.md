@@ -20,6 +20,12 @@ it respond live. The user is new to power systems: keep each feature simple and 
   tools/validation_report.py, GridLens vs MATPOWER on case9 ... case118, all to round-off.
   Not done: pandapower comparison (would need pandapower as a dev tool: ask first).
 - Opus items still open: Excel input template (user: "for now excel"), installer packaging.
+- CI's first runs (on v3.5) were red: "/" crashed with no web/dist (starlette checks the static
+  dir; fixed in api/server.py `_Web.check_config`) and the golden snapshot was bit-exact (CI's CPU
+  rounds one Gauss-Seidel value one bit apart; floats now match within 1e-12 relative,
+  `ROUND_OFF` in tests/test_golden_api.py). Both fixed on v3.6; v3.5 stays red (never push to an
+  older branch).
+- Excel template needs openpyxl (pandas reads .xlsx through it): a new dependency, ASK the user.
 
 ## DONE in v3.5 (Opus 5.5, 2026-11-10), branch v3.5 pushed
 - CI on GitHub Actions (roadmap "alongside, early"): python tests + web build on every push, badge
