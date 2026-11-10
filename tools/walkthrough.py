@@ -31,6 +31,12 @@
 8. Excel: File > Save as Excel on case30 and File > Excel template download
    workbooks; opening the template gives the 5-bus demo, opening the saved
    one gives case30 back, solved live.
+9. Short circuit: on case30 the Fault tool puts a three-phase short circuit on
+   bus 8: the bolt, the chip with Ik'', ip, Ib and Sk'', the share of its
+   voltage every bus keeps and the kA in the branches, red dots running; the
+   chip's fault type gives a line-to-earth fault; it stays with Live off; a
+   grid connection in Data tables raises the current and leaves Run's results
+   fresh; Clear; the IEC 60909 tab lists every bus without a Run.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -486,6 +492,72 @@ def excel(b, bad):
     ctx.close()
 
 
+def short(b, bad):
+    import re
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.wait_for_function(INK)
+    chip = lambda: pg.locator("[data-testid=fault] .ctext").inner_text()
+    ka = lambda name: float(re.search(name + r" ([\d.]+) kA", chip()).group(1))
+    label = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    pg.keyboard.press("f")
+    pg.locator('[data-hit="bus:7"]').click()
+    pg.wait_for_selector(".fault-bolt")
+    pg.wait_for_function("document.querySelector('[data-testid=fault] .ctext').textContent.includes('Sk')")
+    text = chip()
+    ik, ip, ib = ka("Ik''"), ka("ip"), ka("Ib")
+    need(text.startswith("Three-phase short circuit at bus 8") and ip > ik >= ib > 0 and "MVA" in text,
+         "Fault tool: " + text, bad)
+    need(label(7) == "8  0 %" and pg.locator(".fault-label").count() > 10 and pg.locator(".cascade-chip:visible").count() == 1,
+         f"Fault: bus 8 keeps 0 % of its voltage, {pg.locator('.fault-label').count()} branches carry kA", bad)
+    pg.wait_for_function(INK)
+    print("ok Fault: dots run towards the fault")
+    pg.select_option("[data-testid=fault-kind]", "SLG")
+    pg.wait_for_function("document.querySelector('[data-testid=fault] .ctext').textContent.includes('earth current')")
+    need(chip().startswith("Line-to-earth") and 0 < ka("Ik''") != ik, "Fault type: " + chip(), bad)
+    pg.select_option("[data-testid=fault-kind]", "3-phase")
+    pg.wait_for_function("document.querySelector('[data-testid=fault] .ctext').textContent.includes('Sk')")
+
+    pg.click("[data-testid=live]")   # no load flow is involved: the fault stays with Live off
+    pg.wait_for_timeout(400)
+    need(pg.locator(".fault-bolt").count() == 1 and label(7) == "8  0 %", "Fault: still there with Live off", bad)
+    pg.click("[data-testid=live]")
+    pg.get_by_text("Run", exact=True).first.click()
+    pg.wait_for_selector(SOLVED, timeout=30000)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Data tables").first.click()
+    pg.locator(".subtabs button", has_text="Short circuit").click()
+    pg.select_option(".subpane.on .tb-select", "7")
+    pg.wait_for_selector('[data-t="grid"][data-r="7"][data-c="Sk"]')
+    need(state(pg, "case.bus[7].Sk") == 1000 and pg.locator(SOLVED).count() == 1,
+         "Data tables: a grid connection of 1000 MVA at bus 8; Run's results stay fresh", bad)
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Diagram").first.click()
+    pg.wait_for_function("ik => { const m = / Ik'' ([\\d.]+) kA/.exec(document.querySelector('[data-testid=fault] .ctext')"
+                         ".textContent); return m && Number(m[1]) > ik + 3; }", arg=ik)
+    more = ka("Ik''")
+    need(more > ik + 3, f"Fault: Ik'' {ik:.2f} -> {more:.2f} kA with the grid connection", bad)
+    pg.click("[data-testid=undo]")
+    pg.click("[data-testid=fault-clear]")
+    pg.wait_for_function("document.querySelectorAll('.fault-bolt').length === 0")
+    need(state(pg, "fault") is None and pg.locator("[data-testid=fault]:visible").count() == 0
+         and float(label(7).split()[1]) > 0.9, "Clear: the load-flow picture is back", bad)
+
+    pg.locator(".flow-list > *", has_text="Short circuit").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="IEC 60909").first.click()
+    pg.wait_for_selector("[data-testid=sc-body] .headline")
+    head = pg.locator("[data-testid=sc-body] .headline").inner_text()
+    rows = pg.locator("[data-testid=sc-body] table.grid tr").count() - 1
+    need("Highest fault level: bus" in head and rows == 30 and "IEC TR 60909-4" in pg.locator("[data-testid=sc-body]").inner_text(),
+         f"IEC 60909 tab: {rows} buses. " + head, bad)
+    need(not scrolls(pg), "Short circuit: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -499,6 +571,7 @@ def main() -> int:
         day(b, bad)
         controls(b, bad)
         excel(b, bad)
+        short(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0
