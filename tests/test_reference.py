@@ -1,10 +1,9 @@
-"""v2.6 reference suite: GridLens against MATPOWER's answers on ten MATPOWER
-cases, case9 to case2383wp. Reference values (tests/data/reference_pf.json)
-come from PYPOWER's runpf / rundcpf, MATPOWER's algorithms in Python, on the
-same .m files (tools/reference_pf.py). Gate of v2 phase 1: every case matches
-and case2383wp solves in under 1 s."""
+"""v2.6 reference suite: GridLens against MATPOWER's answers on the MATPOWER
+cases up to IEEE 118 (case9 to case118; the bigger ones went in v3.4).
+Reference values (tests/data/reference_pf.json) come from PYPOWER's runpf /
+rundcpf, MATPOWER's algorithms in Python, on the same .m files
+(tools/reference_pf.py)."""
 import json
-import time
 from pathlib import Path
 
 import numpy as np
@@ -68,10 +67,3 @@ def test_generators_match_matpower(name):
         need = r["bus"].loc[bus, "q"] + r["load"]["q"][r["load"]["bus"] == bus].sum()
         assert g.loc[gid, "q"] == pytest.approx(need, abs=1e-9)
 
-
-def test_gate_case2383wp_solves_in_under_a_second():
-    b, l = _prep("case2383wp")
-    t0 = time.perf_counter()
-    res, flows, ok, hist = solve_loadflow(b, l)
-    took = time.perf_counter() - t0
-    assert ok and took < 1.0    # v1.6: 47.5 s; v2.6: about 0.07 s

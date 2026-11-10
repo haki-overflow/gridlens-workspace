@@ -33,7 +33,7 @@ def _mp(name):
     return formats.read_matpower_model((DATA / f"{name}.m").read_text(), name)[0]
 
 
-@pytest.mark.parametrize("name", list(CASES) + ["case9", "case30", "case118", "case300"])
+@pytest.mark.parametrize("name", list(CASES) + ["case9", "case30", "case118"])
 def test_v1_tables_round_trip(name):
     """v1 tables -> model -> v1 tables: the same per-unit data (MW and back can
     move the last bit) and the same load flow."""

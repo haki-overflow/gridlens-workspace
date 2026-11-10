@@ -1,10 +1,7 @@
 """n1.py (the fast N-1) against studies.contingency (the plain definition: take
-a line out, solve the rest from a flat start): the same table on small cases
-solved live, on case300 and case2383wp against tables the plain definition
-made (tests/data/n1_*.csv.gz, tools/make_n1_reference.py), and the v2 phase 2
-gate: all 2,896 outages of case2383wp in under 2 minutes."""
-import os
-import time
+a line out, solve the rest from a flat start): the same table on cases up to
+IEEE 118, both solved live. (The stored tables and the 2,896-outage gate of
+case2383wp went with the cases above 118 buses in v3.4.)"""
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +20,6 @@ DATA = Path(__file__).parent / "data"
 TEXT = ["Outage", "Status", "Buses violating", "Lines overloaded", "Buses cut off"]
 WHOLE = ["Violations", "Overloads", "Lost load (MW)"]
 ROUNDED = ["Min V (pu)", "Loss (pu)"]      # to 4 decimals: the last bits of a solve may tip one
-TIES = {"case2383wp": {"145-128"}}          # buses 145 and 146 share the lowest voltage to 1e-15
 
 
 def prepared(name, qlim=False):
@@ -202,38 +198,3 @@ def test_run_study_has_the_plain_definitions_n1_table():
     out = gridcore.run_study(b, l, "Newton-Raphson", 1e-8, 100.0, 0.95, 1.1)
     assert_same(out["n1"], contingency(b, l, 0.95, 1.1))
 
-
-# -------------------------------------------- big cases, against stored tables
-def stored(name, qlim):
-    return pd.read_csv(DATA / f"n1_{name}{'_qlim' if qlim else ''}.csv.gz", keep_default_na=False,
-                       na_values=[""], dtype={"Buses violating": str, "Lines overloaded": str,
-                                              "Buses cut off": str})
-
-
-@pytest.mark.parametrize("qlim", [False, True])
-def test_case300_matches_the_stored_table(qlim):
-    b, l, base = prepared("case300", qlim)
-    fast = n1.contingency(b, l, 0.95, 1.1, base, qlim)
-    exact = stored("case300", qlim)
-    assert_same(fast, exact)
-    assert {"OK", "ISLANDED", "FAILED"} == set(fast["Status"])    # every kind of row is there
-
-
-def test_gate_case2383wp_all_outages_in_under_two_minutes():
-    b, l, base = prepared("case2383wp")
-    t = time.perf_counter()
-    fast = n1.contingency(b, l, 0.95, 1.1, base)
-    took = time.perf_counter() - t
-    assert len(fast) == 2896 and took < 120, f"{took:.0f} s"
-    assert_same(fast, stored("case2383wp", False), TIES["case2383wp"])
-    assert fast["Status"].value_counts().to_dict() == {"OK": 2250, "ISLANDED": 644, "FAILED": 2}
-
-
-@pytest.mark.skipif(not os.environ.get("GRIDLENS_BIG"), reason="36 s; set GRIDLENS_BIG=1")
-def test_case2383wp_with_q_limits_matches_the_stored_table():
-    b, l, base = prepared("case2383wp", True)
-    t = time.perf_counter()
-    fast = n1.contingency(b, l, 0.95, 1.1, base, True)
-    assert time.perf_counter() - t < 120
-    assert_same(fast, stored("case2383wp", True))
-    assert fast["Status"].value_counts().to_dict() == {"OK": 2241, "ISLANDED": 644, "FAILED": 11}

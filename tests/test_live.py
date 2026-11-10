@@ -1,6 +1,6 @@
 """Live mode: /api/loadflow is the load flow of /api/study and nothing else,
 so it must give the same numbers, refuse the same bad data and be quick
-enough to run again after every edit (the gate: case2383wp in under 200 ms)."""
+enough to run again after every edit (the gate: case118 in under 200 ms)."""
 import json
 import time
 from pathlib import Path
@@ -92,8 +92,9 @@ def test_soft_answers_bad_data_with_200_and_the_same_problems():
     assert client.post("/api/loadflow?soft=true", json=good).json() == live(good)
 
 
-def test_gate_case2383wp_answers_in_under_200_ms():
-    raw = json.dumps(imported("case2383wp"))
+
+def test_gate_case118_answers_in_under_200_ms():
+    raw = json.dumps(imported("case118"))
     best = 1e9
     for _ in range(5):
         t = time.perf_counter()

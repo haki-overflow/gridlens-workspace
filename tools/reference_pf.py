@@ -21,8 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import formats  # noqa: E402
 
 DATA = Path(__file__).resolve().parent.parent / "tests" / "data"
-CASES = ["case9", "case14", "case24_ieee_rts", "case30", "case39", "case57", "case118",
-         "case300", "case1354pegase", "case2383wp"]
+CASES = ["case9", "case14", "case24_ieee_rts", "case30", "case39", "case57", "case118"]
 
 
 def ppc(text):
