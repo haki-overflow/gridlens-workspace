@@ -1,4 +1,4 @@
-# Notes for the next session (v3.2 DONE: 24 h day with solar; next is roadmap item 3)
+# Notes for the next session (v3.3 DONE: tap changers + switched banks; next is roadmap item 4 -> FABLE 5.2)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -96,13 +96,37 @@ peak). Data tables have Solar and Day profile tabs. Details: AGENTS.md "v3.2".
   dispatch following the load, a table / CSV export of the day's rows, weekday vs weekend.
 - STILL NOT DONE: delete case300 / case1354pegase / case2383wp and their tests (decided yes, see
   DECIDED above): its own small step when the user says go.
-- Next: roadmap item 3, tap changers (ULTC) + switched shunts. Not marked Fable: ask the user
-  which model (they wanted Fable for UI work; this one is mostly engine + a little UI).
+- (done in v3.3) roadmap item 3, tap changers + switched banks (Opus 5.5, user's go 2026-11-10).
+
+## v3.3 = tap changers (ULTC) + switched banks (roadmap item 3; DONE by Opus 5.5, 2026-11-10), branch v3.3 pushed
+A transformer's Properties have a Tap changer group: pick which end it holds and the target V; in
+live mode the tap steps (0.9 to 1.1, 0.625 % a step) until that bus is within 0.01 pu, and the
+diagram shows an arrow across the transformer and "tap 0.956". The Capacitor tool (C) puts a
+switched bank on a PQ bus (0.2 pu in 4 steps): in below 0.98 pu, out above 1.02 pu, "C 1/4" on the
+diagram. Run holds them where they settled for N-1 and the P-V curve. Details: AGENTS.md "v3.3".
+- Decisions made without asking (tell the user if they come up): every solve starts from the case
+  as entered (tap as given, banks out); a tap may only hold one of its own two buses and only a PQ
+  bus (a generator already holds the others: a problem, not a silent no-op); banks act on PQ buses
+  only; tap range / step / band and bank steps / band are fixed constants in controls.py, not
+  per-element columns; Run (study, N-1, P-V) and the cascade use them too (the cascade carries the
+  tap positions from one trip to the next); control moves are not written into the case (like relay
+  trips) and are not logged to Messages (live answers come on every edit), Properties shows them.
+- Example to show: tests/data/case30.m, branch 27-30 -> Kind trafo, Holds bus 30: tap 0.9563
+  (step -7), bus 30 0.968 -> 0.996 pu. Capacitor on bus 26: 1 of 4 steps, 0.972 -> 0.999 pu.
+- 328 tests pass (+1 optional); walkthrough parts 1-7 and live_check (60 fps) pass, EXCEPT the
+  case118 slider gate (100 ms max per step): 112-146 ms here, but v3.2 itself measured 96-118 ms in
+  this same container (median 78-97 ms for both, server load flow 26 ms for both): the container is
+  slower than the one that measured 84 ms, not a v3.3 regression. Re-check on a quieter machine.
+- Ideas left out on purpose (offer, do not build unasked): per-element tap range / step / time
+  delay columns, phase-shifter angle control (MW flow), generator remote voltage control, a
+  controls log page, SVC / STATCOM (continuous Q), taps that also act in the N-1 table.
+- NEXT: roadmap item 4, IEC 60909 short circuit on a sparse LU -> FABLE 5.2 (handoff rule: an Opus
+  session does not start it).
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. (done in v3.1) Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
 2. (done in v3.2) 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
-3. Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
+3. (done in v3.3) Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
 4. Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY] -> Fable 5.2
 5. Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
 6. Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY] -> Fable 5.2
