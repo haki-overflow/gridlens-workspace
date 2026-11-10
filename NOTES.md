@@ -1,4 +1,55 @@
-# Notes for the next session (v3.6: validation report, CI, Excel template; next is roadmap item 4 -> FABLE 5.2)
+# Notes for the next session (v3.6: roadmap item 4, IEC 60909 short circuit, HALF DONE by Fable 5.2: engine + API pushed, web left)
+
+## IN PROGRESS: roadmap item 4, IEC 60909 short circuit (Fable 5.2, 2026-11-10), on v3.6
+The session ran out before the web part. A FABLE 5.2 session continues here (handoff rule).
+DONE and pushed (27 tests in tests/test_iec60909.py, full suite green):
+- `iec60909.py`: equivalent voltage source at the fault, no load flow, loads / charging / shunts
+  left out, taps at 1. `table(bus, lines, base, kv, case, tmin)` -> every bus: Ik3, ip (kappa by
+  the 20 Hz method c), Ib (mu per machine, eq. 75), Sk, R/X, Ik1, Ik2, IkE2E (kA; `COLUMNS`), plus
+  notes naming the defaults. `fault(..., at, kind)` -> one fault: currents at the fault, the share
+  of its voltage each bus keeps (Va Vb Vc), kA at each end of every branch with `Dir` (1 = From to
+  To, -1, 0), what each source feeds. `check(bus, lines)` -> problems. Sparse LU of the positive,
+  20 Hz and zero sequence matrices (`Net`). case118, all buses: 7 ms (gate was 1 s).
+- Corrections: KG (generators, pf 0.85 fixed), KT (transformers; rating = Rate, else base MVA).
+  Not in: motors, KS, steady-state Ik, thermal current, min-case conductor temperature. Z2 = Z1.
+- Optional data, all unit-free or MVA (so `units: actual` needs no conversion): bus `Sk` (MVA, a
+  grid connection; replaces the machine at that bus), `Sr` (MVA generator rating, default base),
+  `Xd` (x''d on Sr, default 0.2), `K0` (source Z0/Z1, default 1, 0 = not earthed); branch `K0`
+  (Z0/Z1, default 3 line / 1 transformer), `Vector` (YNyn default, YNd, Dyn, Yy ...).
+- API: `POST /api/shortcircuit` {case, level max|min, tmin, kv} -> {table, notes, level, tmin,
+  base}; `POST /api/shortcircuit/fault(?soft=true)` {case, bus, kind, level, tmin, kv} -> the
+  fault dict. Open breakers accepted (`_prep(open_ok=True)`); bad data 422.
+- Validation: closed forms worked by hand (grid + line, one generator, a 400 V network with two
+  transformers in parallel: 34.12 / 21.42 / 6.94 kA), a dense inverse on case14 / 30 / 118, and
+  the detail against the table. NOT checked against IEC TR 60909-4 (paid document, the user must
+  supply it): say so wherever the results are shown.
+LEFT TO DO (plan made, nothing written yet in web/):
+1. app.ts: `State.fault: {bus (row index), kind} | null`; a "fault" section like the day one
+   (`faultAnswer` / `onFault`, one request in flight to /api/shortcircuit/fault?soft=true, key =
+   bus|kind|case incl. kV); `placeFault(i | null)`, `setFaultKind`; clear it on a new case
+   (`results: null`) and in `delBus`; call `wantFault()` next to `wantLive()` in setState. Leave
+   Sk, Sr, Xd, K0 (bus) and K0, Vector (lines) out of `caseSig` so they do not make Run stale.
+   VIEWS faults: add sub `iec` "IEC 60909" (doc `short-circuit`) first; "Quick" -> "Classical"
+   (tools/walkthrough.py line 208 clicks the tab with text "Quick": change it too).
+2. canvas.ts: tool Fault (key F): click a bus = fault there, again = clear. While shown it
+   replaces the load-flow picture: bolt on the bus, bus labels "% of voltage kept" (red < 50 %,
+   amber < 90 %), kA label per branch, red flow dots running along `Dir` (dotPaths needs a
+   "share of the largest" mode without Rate), a chip above the hint (reuse `.cascade-chip`):
+   "Three-phase short circuit at bus 8 · Ik'' 3.95 kA · peak ip 9.20 kA · breaking Ib 3.93 kA ·
+   Sk'' 903 MVA", a kind select (testid fault-kind) and Clear (fault-clear). Hide the cascade
+   chip meanwhile. Works with Live off (no load flow involved). kV default 33 (`SC_KV`).
+3. documents.ts: `apiDoc("short-circuit", ...)` on /api/shortcircuit (inputs: level, tmin, kV;
+   headline, notes, table, bar charts of Ik'' and ip; caption with the method and "not checked
+   against IEC TR 60909-4"). Data tables: sub-tab "Short circuit" (a `busView` over Slack / PV
+   buses and buses with Sk: Sk, Sr, Xd, K0; add = a grid connection, Sk 1000), Branches gain K0
+   and Vector; labels in `unitLabels`.
+4. workspace.css (tokens only): `.fault-bolt`, `.flow-label.fault-label`, the chip's select.
+5. tools/walkthrough.py part 9 (case30: Fault tool on bus 8, chip numbers, SLG, Clear; the IEC
+   tab), AGENTS.md section + layout line for iec60909.py, README, this file. Golden snapshots
+   must not move. Then tell the user: item 4 done, next is item 5 (induction motor starting).
+- Left out on purpose (offer, do not build unasked): a Short circuit group in Properties, max /
+  min choice on the diagram, fault impedance Zf, motors, per-generator power factor, breaker
+  rating check (Ib against a breaker kA column).
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
