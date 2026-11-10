@@ -193,6 +193,17 @@ resultsDoc("load-flow", "Load flow results", "Bus voltages, generation, line flo
         Q_ji: "Q to (MVAr)", Loss_P: "Loss (MW)", Loss_Q: "Loss (MVAr)" },
       digits: { P_ij: 2, Q_ij: 2, P_ji: 2, Q_ji: 2, Loss_P: 3, Loss_Q: 3, "S (MVA)": 2, "Loading (%)": 1 },
       bad: (x) => n(x["Loading (%)"]) > 100 }));
+    if (r.dc?.length) {
+      el.append(section("DC links"), table(r.dc.map((d) => ({ Link: `${r.flows[d.k]?.From}-${r.flows[d.k]?.To}`, Tech: d.tech,
+        "Taken at From (MW)": d.p_from_mw, "Delivered at To (MW)": d.p_to_mw, "Loss (MW)": d.loss_mw,
+        "Q drawn, From (MVAr)": d.q_from_mvar, "Q drawn, To (MVAr)": d.q_to_mvar,
+        "Firing angle (°)": d.alpha ?? "-", "Tap, rectifier": d.tap_r ?? "-", "Tap, inverter": d.tap_i ?? "-",
+        State: d.limited || "delivers the set power" })),
+      { digits: { "Taken at From (MW)": 2, "Delivered at To (MW)": 2, "Loss (MW)": 3, "Q drawn, From (MVAr)": 2,
+        "Q drawn, To (MVAr)": 2, "Firing angle (°)": 1, "Tap, rectifier": 3, "Tap, inverter": 3 }, bad: (x) => String(x.State).includes("too low") }),
+      h("p", "cap", "A DC link is solved together with the AC network: each converter is a load or an infeed whose "
+        + "reactive power follows from its own equations. The N-1 table and the P-V curve hold the links as they are here."));
+    }
     if (r.qlog?.length) el.append(section("Generator Q limits: bus type switching"), table(r.qlog));
   });
 
@@ -964,9 +975,10 @@ function rowEditor(rows: Rec[], cols: string[], onChange: () => void, o: RowEdit
 // round. Bad cells are marked from the prep_case messages of /api/validate.
 
 const BUS_TYPES = ["Slack", "PV", "PQ"];
-const LINE_KINDS = ["line", "trafo"];
+const LINE_KINDS = ["line", "trafo", "dc"];
 const IN_SERVICE = ["yes", "no"];
-const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind", "K0", "Vector"];
+const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind", "K0", "Vector",
+  "Pdc", "Tech", "DcLoss", "Qf", "Qt"];   // the last five: DC links (Kind dc, dclink.py)
 const busCols = (c: CaseData) => ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg",
   ...(c.settings.qlim ? ["Qmin", "Qmax"] : []), "Gs", "Bs", "Bank"];
 const GEN_COLS = ["Bus", "Type", "V", "Pg", "Qg", "Qmin", "Qmax"];
@@ -990,13 +1002,15 @@ function unitLabels(c: CaseData): Record<string, string> {
     InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
     Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
     Motor: `Motor rated (${p})`, Starter: "Starter", Conv: `Converter load (${p})`, Pulse: "Pulses (6 or 12)",
+    Pdc: `DC power (${p})`, Tech: "DC tech (LCC / VSC)", DcLoss: "DC loss (%)", Qf: `VSC Q into From (${q})`,
+    Qt: `VSC Q into To (${q})`,
     Sk: "Grid Sk'' (MVA)", Sr: "Rating Sr (MVA)", Xd: "x''d (pu on Sr)", K0: "Z0 / Z1", Vector: "Vector group",
   };
 }
 
 const normType = (s: string) => /^(sl|sw|ref|3$)/i.test(s) ? "Slack" : /^(pv|gen|2$)/i.test(s) ? "PV"
   : /^(pq|load|[01]$)/i.test(s) ? "PQ" : s;
-const normKind = (s: string) => (/^(t|x)/i.test(s) ? "trafo" : /^l/i.test(s) || s === "" ? "line" : s);
+const normKind = (s: string) => (/^(dc|hvdc)/i.test(s) ? "dc" : /^(t|x)/i.test(s) ? "trafo" : /^l/i.test(s) || s === "" ? "line" : s);
 
 /** A pasted cell as stored: Type / Kind words normalised, numbers as numbers,
  *  anything else kept as typed (validation names it). */
@@ -1199,7 +1213,7 @@ registerDoc("case-tables", (el) => {
       || Number(l.InService) !== 0 ? "yes" : "no" }));
     lineBox.replaceChildren(rowEditor(lines, LINE_COLS, () => {}, {
       index: true, addable: true, name: "line", labels: L, select: { Kind: LINE_KINDS, InService: IN_SERVICE },
-      numeric: LINE_COLS.filter((x) => !["InService", "Kind", "Vector"].includes(x)),
+      numeric: LINE_COLS.filter((x) => !["InService", "Kind", "Vector", "Tech"].includes(x)),
       cell: (i, col, v) => act(() => editLine(cur(), i, { [col]: col === "InService" ? (v === "no" ? 0 : 1) : v }), true),
       onAdd: () => act(() => addLine(cur())),
       onDelete: (i) => act(() => delLine(cur(), i)),
