@@ -1,6 +1,6 @@
 // Workspace shell: layout, splitters, tabs, toolbar, title/status.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { VIEWS, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, liveShown, loadPreset, navigate, onJob, onLive, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
+import { VIEWS, clock, toggleDay, canRedo, canUndo, currentJob, exportProject, importCaseFiles, jobText, newCase, navigateView, viewOf, getState, isStale, liveShown, loadPreset, navigate, onJob, onLive, presets, redo, report, reset, run, setState, stop, subscribe, undo, type NewCase, type State } from "./app";
 import { openWizard } from "./documents";
 import { mountOutput, paintProps } from "./panels";
 import { ICON, editingText, h } from "./ui";
@@ -308,6 +308,9 @@ export function mountToolbar(bar: HTMLElement): void {
   const resetB = btn(ICON.reset, "Reset", "Clear the results (an example is reloaded)");
   const liveB = btn(ICON.live, "Live", "Live mode: solve the load flow again after every edit", "live");
   const pauseB = btn(ICON.pause, "Pause", "Stop the flow dots (the live answer stays)", "pause");
+  const dayB = btn(ICON.day, "Day", "The 24 h day: scrub the load and the solar through the day under the diagram "
+    + "(needs Live)", "day");
+  dayB.addEventListener("click", toggleDay);
   liveB.addEventListener("click", () => setState({ live: !getState().live }));
   pauseB.addEventListener("click", () => setState({ paused: !getState().paused }));
 
@@ -330,7 +333,7 @@ export function mountToolbar(bar: HTMLElement): void {
   undoB.addEventListener("click", undo);
   redoB.addEventListener("click", redo);
 
-  bar.append(group(runB, jobL, stale, resetB), group(liveB, pauseB), group(undoB, redoB), group(fileMenu, file, caseName));
+  bar.append(group(runB, jobL, stale, resetB), group(liveB, pauseB, dayB), group(undoB, redoB), group(fileMenu, file, caseName));
 
   runB.addEventListener("click", () => void (currentJob() ? stop() : run()));
   onJob((j) => {
@@ -369,6 +372,9 @@ export function mountToolbar(bar: HTMLElement): void {
     pauseB.classList.toggle("on", s.live && s.paused);
     pauseB.setAttribute("aria-pressed", String(s.live && s.paused));
     pauseB.disabled = !s.live;
+    dayB.classList.toggle("on", s.live && s.hour !== null);
+    dayB.setAttribute("aria-pressed", String(s.live && s.hour !== null));
+    dayB.disabled = !s.live || !s.case;
     caseName.textContent = s.case ? s.case.name : "";
   };
   subscribe(paint);
@@ -462,7 +468,7 @@ export function mountChrome(read: HTMLElement, status: HTMLElement, outTabs: HTM
       `<div><b>Iterations</b>${r ? r.its : "-"}</div>` +
       `<div><b>Tolerance</b>${r ? r.tol : st?.tol ?? "-"}</div>` +
       `<div class="fill"><b>Status</b>${currentJob() ? "Study running" : sol === "SOLVED" ? "Converged"
-        : sol === "LIVE" ? "Live load flow" : sol === "STALE" ? "Stale: press Run (F5)"
+        : sol === "LIVE" ? `Live load flow${s.hour === null ? "" : ` at ${clock(s.hour)}`}` : sol === "STALE" ? "Stale: press Run (F5)"
         : r ? "Not converged" : "Ready"}</div>` +
       `<div class="file">${esc(s.fileName)}</div>`;
   };
@@ -544,6 +550,9 @@ export function mountHint(el: HTMLElement): void {
     if (currentJob() && (!s.results || isStale(s))) {
       [text, label, act] = ["The study is running: its progress is in the toolbar, the results appear when it "
         + "finishes.", "Stop", () => void stop()];
+    } else if (s.live && s.hour !== null && liveShown(s)) {
+      [text, label, act] = [`Day: the diagram shows ${clock(s.hour)}. Run (F5) and the full study use the case as `
+        + "entered (the evening peak, no sun).", "Run", () => void run()];
     } else if ((!s.results || isStale(s)) && liveShown(s)) {
       [text, label, act] = ["Live: voltages and flows follow every edit. Press Run (F5) for the full study "
         + "(N-1, P-V curve).", "Run", () => void run()];
