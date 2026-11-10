@@ -9,14 +9,17 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
 import formats
 import gridcore
 import iec60909 as iec
+from api.server import app
 
 DATA = Path(__file__).parent / "data"
 CFG = dict(taps=True, shunts=True, qlim=False, base=100.0, units="pu")
 S3 = np.sqrt(3)
+client = TestClient(app)
 
 
 def case(types, branches, **bus_cols):
@@ -320,3 +323,76 @@ def test_bad_short_circuit_data_is_named():
         iec.fault(b, l, 100.0, 110.0, 9)
     with pytest.raises(ValueError):
         iec.fault(b, l, 100.0, 110.0, 1, "arc")
+
+
+# ------------------------------------------------------------------ the API
+def imported(name):
+    r = client.post("/api/import", json={"filename": f"{name}.m",
+                                         "text": (DATA / f"{name}.m").read_text()})
+    assert r.status_code == 200, r.text
+    return {k: r.json()[k] for k in ("bus", "lines", "settings")}
+
+
+def test_api_table_is_the_engine_with_each_bus_on_its_own_kv():
+    c = imported("case118")
+    out = client.post("/api/shortcircuit", json={"case": c})
+    assert out.status_code == 200, out.text
+    out = out.json()
+    b, l, base = matpower("case118")
+    kv = formats.read_matpower((DATA / "case118.m").read_text())["bus"]["kV"].to_numpy(float)
+    assert sorted(set(kv)) == [138.0, 161.0, 345.0]
+    t, notes = iec.table(b, l, base, kv)
+    assert [r["Ik3 (kA)"] for r in out["table"]] == pytest.approx(list(t["Ik3 (kA)"]), rel=1e-12)
+    assert list(out["table"][0]) == iec.COLUMNS
+    assert out["notes"] == notes and out["level"] == "max" and out["tmin"] == 0.1
+    low = client.post("/api/shortcircuit", json={"case": c, "level": "min"}).json()
+    assert low["table"][4]["Ik3 (kA)"] == pytest.approx(out["table"][4]["Ik3 (kA)"] / 1.1)
+    # case14 has no kV in the file: the kv of the request is used
+    c14 = imported("case14")
+    a, b2 = (client.post("/api/shortcircuit", json={"case": c14, "kv": k}).json()["table"]
+             for k in (33, 66))
+    assert a[3]["Ik3 (kA)"] == pytest.approx(2 * b2[3]["Ik3 (kA)"])
+    assert a[3]["Sk (MVA)"] == pytest.approx(b2[3]["Sk (MVA)"])
+
+
+def test_api_one_fault_and_open_breakers():
+    c = imported("case30")
+    c["lines"][0]["InService"] = 0
+    r = client.post("/api/shortcircuit/fault", json={"case": c, "bus": 8, "kind": "SLG"})
+    assert r.status_code == 200, r.text
+    f = r.json()
+    assert f["bus"] == 8 and f["kind"] == "SLG" and f["ik_ka"] > 0 and f["ib_ka"] is None
+    assert len(f["branches"]) == len(c["lines"]) and len(f["voltages"]) == len(c["bus"])
+    assert f["branches"][0]["I from (kA)"] == 0 and f["branches"][0]["Dir"] == 0
+    assert {s["Kind"] for s in f["sources"]} == {"generator"}
+    assert min(v["Va"] for v in f["voltages"]) == pytest.approx(0, abs=1e-9)
+
+
+def test_api_refuses_bad_short_circuit_data():
+    c = imported("case14")
+    c["bus"][0]["Sk"] = -5
+    assert client.post("/api/shortcircuit", json={"case": c}).status_code == 422
+    c["bus"][0]["Sk"] = 5000
+    for body in ({"bus": 99}, {"kind": "arc"}, {"level": "typical"}, {"tmin": 0}):
+        r = client.post("/api/shortcircuit/fault", json={"case": c, **body})
+        assert r.status_code == 422, body
+        soft = client.post("/api/shortcircuit/fault?soft=true", json={"case": c, **body})
+        assert soft.status_code == 200 and soft.json()["problems"], body
+    ok = client.post("/api/shortcircuit/fault", json={"case": c}).json()
+    assert ok["sources"][0] == {"Bus": 1, "Kind": "grid", "I (kA)": ok["sources"][0]["I (kA)"]}
+
+
+def test_api_actual_units_keep_the_ratings_in_mva():
+    c = client.get("/api/case/5-bus (demo)").json()
+    pu = client.post("/api/shortcircuit", json={"case": c, "kv": 110}).json()["table"]
+    base = c["settings"]["base"]
+    c["settings"]["units"] = "actual"
+    zb = 110 ** 2 / base
+    for r in c["bus"]:
+        r.update(kV=110, **{k: r.get(k, 0) * base for k in ("Pg", "Qg", "Pd", "Qd")}, Sr=base)
+    for r in c["lines"]:
+        r.update(R=r["R"] * zb, X=r["X"] * zb, B=r.get("B", 0) / zb * 1e6)
+    act = client.post("/api/shortcircuit", json={"case": c, "kv": 110})
+    assert act.status_code == 200, act.text
+    assert [r["Ik3 (kA)"] for r in act.json()["table"]] == pytest.approx(
+        [r["Ik3 (kA)"] for r in pu], rel=1e-9)

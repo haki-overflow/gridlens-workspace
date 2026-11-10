@@ -34,6 +34,7 @@ import topics
 import working as W
 from gridcore import CASES
 from solver import build_ybus
+import iec60909
 from studies import fault_analysis
 
 from .schema import complex_in, frame, to_json
@@ -79,6 +80,16 @@ class FaultIn(BaseModel):
     xd: float = 0.2
     zf: float = 0.0
     kv: float = 33.0
+
+
+class ShortIn(BaseModel):
+    case: Case
+    level: str = Field("max", description='"max" (largest currents, c = 1.10 above 1 kV) or '
+                       '"min" (c = 1.00)')
+    tmin: float = Field(0.1, description="Minimum time delay of the breakers (s), for Ib")
+    kv: float = Field(33.0, description="Nominal kV of the buses that have none")
+    bus: int = Field(1, description="The faulted bus (row, 1-based); /api/shortcircuit/fault")
+    kind: str = Field("3-phase", description='"3-phase", "SLG", "LL" or "DLG"')
 
 
 class SeqFaultIn(BaseModel):
@@ -552,6 +563,54 @@ def fault(body: FaultIn):
     if len(b) <= W.TEACH_MAX:     # the dense Zbus only where someone could read it
         out["Z"] = to_json(Z)
     return out
+
+
+def _short(body):
+    """Tables for the IEC 60909 study: open breakers are fine (no load flow is
+    run), bad short-circuit data is a 422."""
+    b, l, notes = _prep(body.case, open_ok=True)
+    probs = iec60909.check(b, l)
+    if not body.tmin > 0:
+        probs.append("Short circuit: the minimum time delay must be greater than 0 s.")
+    if body.level not in iec60909.CASES:
+        probs.append('Short circuit: the case must be "max" or "min".')
+    if probs:
+        raise Problems(probs, notes)
+    return b, l, notes, _bus_kv(b, body.kv)
+
+
+@app.post("/api/shortcircuit")
+def shortcircuit(body: ShortIn):
+    """IEC 60909 short-circuit currents at every bus (iec60909.py): Ik'' for a
+    three-phase, line-to-earth, line-to-line and two-line-to-earth fault, the
+    peak ip, the breaking current Ib at tmin and the fault power Sk''. The
+    equivalent voltage source at the fault: no load flow, loads left out.
+    notes name the defaults that were used."""
+    b, l, notes, kv = _short(body)
+    tbl, more = _guard(lambda: iec60909.table(b, l, body.case.settings.base, kv, body.level,
+                                              body.tmin), "Short circuit")
+    return JSONResponse({"table": to_json(tbl), "notes": notes + more, "level": body.level,
+                         "tmin": body.tmin, "base": body.case.settings.base})
+
+
+@app.post("/api/shortcircuit/fault")
+def shortcircuit_fault(body: ShortIn, soft: bool = False):
+    """One fault at one bus: the currents at the fault (kA), the share of its
+    voltage every bus keeps (per phase), the current at each end of every
+    branch (kA; Dir 1 = From to To, -1 = To to From, 0 = none) and what each
+    source feeds in. ?soft=true as /api/loadflow."""
+    try:
+        b, l, notes, kv = _short(body)
+        if not 1 <= body.bus <= len(b):
+            raise Problems([f"Short circuit: there is no bus {body.bus}."], notes)
+        f = _guard(lambda: iec60909.fault(b, l, body.case.settings.base, kv, body.bus, body.kind,
+                                          body.level, body.tmin), "Short circuit")
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    f["notes"] = notes + f["notes"]
+    return JSONResponse(to_json(f))
 
 
 @app.post("/api/seqfault")
