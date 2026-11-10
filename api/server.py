@@ -24,6 +24,7 @@ import base64
 
 import cascade as cascade_study
 import controls
+import dclink
 import excel
 import gridcore
 import figures
@@ -420,6 +421,8 @@ def loadflow(case: Case, soft: bool = False, hour: Optional[float] = None):
         "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())}
     if ctl:
         out["controls"] = ctl
+    if dclink.present(l) and ok:
+        out["dc"] = to_json(dclink.states(l, res, base))
     if hour is not None:
         out["day"] = _moment(case, b, _at_hour(case, b, hour), hour, res)
     # a ready JSONResponse: FastAPI's own encoder would walk every number again
@@ -441,6 +444,8 @@ def cascade(case: Case, soft: bool = False, hour: Optional[float] = None):
     try:
         b0, l, notes = _prep(case, open_ok=True)
         b = _at_hour(case, b0, hour)
+        ops = dclink.points(l)                 # the DC links at 1 pu, held through the cascade
+        b = dclink.fold(b, l, ops)
     except Problems as e:
         if not soft:
             raise
@@ -451,9 +456,9 @@ def cascade(case: Case, soft: bool = False, hour: Optional[float] = None):
         "day": _moment(case, b0, b, hour, steps[-1]["res"], steps[-1]["dead"])}
     return JSONResponse({
         **day, "base": base, "notes": notes,
-        "open": [int(k) for k in np.flatnonzero(l["InService"].to_numpy(float) == 0)],
+        "open": [int(k) for k in np.flatnonzero(~dclink.ac_on(l))],
         "steps": [{"trip": s["trip"], "trip_pct": s["trip_pct"], "res": to_json(s["res"]),
-                   "flows": to_json(s["flows"]), "loading": to_json(s["loading"]),
+                   "flows": to_json(dclink.fill(s["flows"], ops)), "loading": to_json(s["loading"]),
                    "dead": [int(i) + 1 for i in s["dead"]],
                    "collapsed": [[i + 1 for i in part] for part in s["collapsed"]],
                    "lost_mw": s["lost_mw"], "loss_mw": s["loss_mw"],
