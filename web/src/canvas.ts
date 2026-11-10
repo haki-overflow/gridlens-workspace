@@ -2,9 +2,9 @@
 // Sections follow the order of the files this one replaced; search for '// ----'.
 import * as d3 from "d3";
 import {
-  ApiError, DAY_STEP, NEW_LINE, NEW_TRAFO, addBus, addLine, cancelJob, caseSig, clock, closeBreakers, daySeries, delBus,
-  delLine, editBus, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onLive, post, report, setHour, setState,
-  subscribe, toggleBreaker,
+  ApiError, DAY_STEP, FAULT_KINDS, NEW_LINE, NEW_TRAFO, SC_KV, addBus, addLine, cancelJob, caseSig, clock, closeBreakers,
+  daySeries, delBus, delLine, editBus, faultAnswer, getState, isOpen, jobRun, jobText, liveAnswer, log, onDay, onFault,
+  onLive, placeFault, post, report, setFaultKind, setHour, setState, subscribe, toggleBreaker,
   type CaseData, type CascadeStep, type DayRow, type Live, type Rec, type Selection, type State,
 } from "./app";
 import { registerDoc } from "./documents";
@@ -18,7 +18,8 @@ import { h, isTyping } from "./ui";
 // minutes on a big case and shows its progress in a chip); bus colours
 // from the live answer (app.ts, live mode) or else the last Run. Wheel = zoom, drag empty space = pan,
 // Fit (Ctrl+0). Drawing tools: Select (V), Bus (B), Line (L),
-// Transformer (T), Generator (G), Load (D), Solar (S), Delete (Del); Esc = Select.
+// Transformer (T), Generator (G), Load (D), Solar (S), Capacitor (C), Fault (F),
+// Delete (Del); Esc = Select.
 // Every branch has a breaker at each end (a small square, drawn once the
 // zoom shows values): a click with the Select tool opens or closes it.
 //
@@ -32,7 +33,7 @@ interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
 interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "delete";
+type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "fault" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -50,6 +51,9 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "bank", label: "Capacitor", key: "C",
     hint: "Click a PQ bus to add a switched capacitor bank (0.2 pu in 4 steps): in live mode it switches "
       + "itself in below 0.98 pu and out above 1.02 pu." },
+  { id: "fault", label: "Fault", key: "F",
+    hint: "Click a bus to put a short circuit there, click it again to clear it. IEC 60909, largest currents, "
+      + "loads left out; not checked against IEC TR 60909-4." },
   { id: "delete", label: "Delete", key: "Del",
     hint: "Click a bus, line, generator, load, solar or capacitor to remove it." },
 ];
@@ -145,6 +149,10 @@ function hitOf(el: EventTarget | Element | null): Hit | null {
 
 /** One branch on screen: pixel points in the direction of the flow. */
 interface DotPath { k: number; pts: number[]; len: number; speed: number; over: boolean }
+/** What a branch carries: which way (1 = From to To, -1, 0 = nothing), how
+ *  much as a share of its rating (or of the largest in the case), and whether
+ *  its dots are red. */
+interface Carry { dir: number; share: number; over: boolean }
 
 const DOT_GAP = 18;     // px between the dots of a branch
 const DOT_SPEED = 60;   // px/s at 100 % of the rating (or at the largest flow of the case)
@@ -538,6 +546,19 @@ registerDoc("canvas", (el) => {
   const casClose = chipBtn("Close all breakers", "Put every open line back in service (Ctrl+Z undoes it)",
     "cascade-close", () => { const c = getState().case; if (c) closeBreakers(c); });
   cas.append(casText, casReplay, casClose);
+  // short circuit: the currents at the fault, the fault type and Clear
+  const fch = h("div", "cascade-chip fault-chip");
+  fch.hidden = true;
+  fch.setAttribute("aria-live", "polite");
+  fch.dataset.testid = "fault";
+  const fchText = h("span", "ctext");
+  const fchKind = h("select", "cbtn");
+  fchKind.dataset.testid = "fault-kind";
+  fchKind.setAttribute("aria-label", "Fault type");
+  fchKind.append(...FAULT_KINDS.map(([id, words]) => new Option(words, id)));
+  fchKind.addEventListener("change", () => setFaultKind(fchKind.value));
+  fchKind.addEventListener("click", (e) => e.stopPropagation());
+  fch.append(fchText, fchKind, chipBtn("Clear", "Take the short circuit away", "fault-clear", () => placeFault(null)));
   chips.append(chip, warn, liveChip, lay);
 
   // Cascade playback. A live answer with a cascade shows its last step at
@@ -596,7 +617,7 @@ registerDoc("canvas", (el) => {
   hint.setAttribute("aria-live", "polite");
   const top = h("div", "canvas-top");   // tools on the right, chips left of them (or below)
   top.append(tools, chips);
-  wrap.append(top, hint, part, cas);   // the cascade chip has its own line, above the hint
+  wrap.append(top, hint, part, cas, fch);   // the cascade chip has its own line, above the hint
 
   function setTool(id: Tool): void {
     tool = id;
@@ -704,7 +725,7 @@ registerDoc("canvas", (el) => {
     if (!c || (laying && !matched(c) && !ownXY(c))) {   // laying out: only the chip, no row of unplaced buses
       part.hidden = true;
       dots.set([], 0, false, false);
-      cas.hidden = true;
+      cas.hidden = fch.hidden = true;
       return;
     }
     const G = geo(c);
@@ -714,13 +735,20 @@ registerDoc("canvas", (el) => {
     const shown = G.cx.filter((x, i) => X(x) > 0 && X(x) < vw && Y(G.cy[i]!) > 30 && Y(G.cy[i]!) < vh - 20).length;
     part.hidden = shown === c.bus.length || c.bus.length <= 24;
     part.textContent = `Showing ${shown} of ${c.bus.length} buses · wheel to zoom out · click to see all`;
-    const fresh = s.results && caseSig(c) === s.solvedSig ? s.results : null;
+    // a short circuit on the diagram replaces the load-flow picture; its answer
+    // is drawn once it is this fault's and its rows are this case's rows
+    const fault = s.fault && s.fault.bus < c.bus.length ? s.fault : null;
+    const fa = fault ? faultAnswer() : null;
+    const flt = fa && !fa.problems && fa.bus === fault!.bus + 1 && fa.kind === fault!.kind
+      && fa.voltages.length === c.bus.length && fa.branches.length === c.lines.length ? fa : null;
+    drawFault(fault, fa, flt);
+    const fresh = !fault && s.results && caseSig(c) === s.solvedSig ? s.results : null;
     const sel = s.selection;
     const od = fresh && s.outage !== null && outageData && outageData.k === s.outage
       && outageData.sig === s.solvedSig ? outageData : null;
     // live mode: the answer to the latest edit, as long as its rows are this
     // case's rows (an answer still on its way keeps the one before it on screen)
-    const ans = s.live ? liveAnswer() : null;
+    const ans = s.live && !fault ? liveAnswer() : null;
     const fits = !!ans && ans.res.length === c.bus.length && ans.flows.length === c.lines.length;
     const live = fits && ans!.ok && !od ? ans : null;
     liveChip.hidden = !(fits && !ans!.ok);
@@ -813,14 +841,25 @@ registerDoc("canvas", (el) => {
       const xl = X(x - w / 2), xr = X(x + w / 2), yy = Y(y);
       const res = resRows?.[i];
       const v = res && !od?.cut.includes(i + 1) && !dark.has(i + 1) ? Number(res["V (pu)"]) : NaN;   // cut off: grey
-      const colour = Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
+      // short circuit: the share of its voltage the bus keeps (the lowest phase)
+      const fv = flt?.voltages[i];
+      const kept = fv ? 100 * Math.min(Number(fv.Va), Number(fv.Vb), Number(fv.Vc)) : NaN;
+      const colour = fv ? (kept < 50 ? "var(--red)" : kept < 90 ? "var(--amber)" : "var(--text)")
+        : Number.isFinite(v) ? BAND(v, vlo, vhi) : "var(--muted)";
       const isSel = sel?.kind === "bus" && sel.index === i;
       gBus.append("line").attr("class", "bar-line").attr("x1", xl).attr("x2", xr)
         .attr("y1", yy).attr("y2", yy)
         .style("stroke", isSel ? "var(--accent)" : colour);
       const hit = gBus.append("rect").attr("class", "bus-hit").attr("data-hit", `bus:${i}`)
         .attr("x", xl - 3).attr("y", yy - 8).attr("width", xr - xl + 6).attr("height", 16);
-      hit.append("title").text(tool === "select" ? `Bus ${i + 1} - drag to move` : `Bus ${i + 1}`);
+      hit.append("title").text(fv ? `Bus ${i + 1} keeps ${kept.toFixed(0)} % of its voltage during the short circuit`
+        : tool === "select" ? `Bus ${i + 1} - drag to move` : `Bus ${i + 1}`);
+      if (fault?.bus === i) {   // the bolt strikes the left end of the bar, clear of the label
+        const b = Math.max(Math.min(1.2 * u, 34), 22);
+        const bolt = [[0, 0], [0.5, -0.5], [0.25, -0.5], [0.5, -1.2], [0.1, -1.2], [-0.1, -0.75], [0.15, -0.75]];
+        gOver.append("path").attr("class", "fault-bolt")
+          .attr("d", `M${bolt.map(([bx, by]) => `${(xl - bx! * b).toFixed(1)},${(yy - 1 + by! * b).toFixed(1)}`).join("L")}Z`);
+      }
       hit.call(busDrag(i));
       const sx = xr - 0.45 * u;
       if (isGen(b)) {
@@ -880,7 +919,8 @@ registerDoc("canvas", (el) => {
             + (n === null || n === undefined ? "" : `: ${n} of ${of} steps in`));
       }
       gText.append("text").attr("class", "bus-label").attr("x", xl + 2).attr("y", yy - 7)
-        .text(Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}` : `${i + 1}`);
+        .attr("style", fv && kept < 90 ? `fill: ${colour}` : null)
+        .text(fv && values ? `${i + 1}  ${kept.toFixed(0)} %` : Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}` : `${i + 1}`);
       if (s.view.angles && res && values) {
         gText.append("text").attr("class", "angle-label").attr("x", xl + 0.9 * u).attr("y", yy + 15)
           .text(`${Number(res["Angle (deg)"]).toFixed(2)}°`);
@@ -900,8 +940,31 @@ registerDoc("canvas", (el) => {
       });
     }
 
-    dots.set(live && now ? dotPaths(c, G, { flows: now.flows, loading: now.loading, base: live.base }, X, Y, vw, vh) : [],
-      c.lines.length, !values, s.paused);
+    // short circuit: the kA each branch carries (the larger end), red dots running towards the fault
+    const amps = flt ? flt.branches.map((r) => Math.max(Number(r["I from (kA)"]) || 0, Number(r["I to (kA)"]) || 0)) : [];
+    if (flt && values) {
+      G.routes.forEach((pts, k) => {
+        if (!pts || pts.length < 2 || !(amps[k]! >= 0.005)) return;
+        const [at, dir] = longest(pts);
+        const horiz = Math.abs(dir[0]) > Math.abs(dir[1]);
+        gText.append("text").attr("class", "flow-label fault-label").attr("x", horiz ? X(at[0]) : X(at[0]) + 5)
+          .attr("y", horiz ? Y(at[1]) - 5 : Y(at[1])).attr("text-anchor", horiz ? "middle" : "start")
+          .text(`${kA(amps[k]!)} kA`);
+      });
+    }
+    let carry: Carry[] | null = null;
+    if (flt) {
+      const top = Math.max(...amps, 1e-12);
+      carry = flt.branches.map((r, k) => ({ dir: Number(r.Dir) || 0, share: amps[k]! / top, over: true }));
+    } else if (live && now) {
+      const pmax = now.flows.reduce((m, f) => Math.max(m, Math.abs(Number(f.P_ij)) || 0), 0);
+      carry = now.flows.map((f, k) => {
+        const P = Number(f.P_ij), rate = num(c.lines[k]?.Rate);
+        return { dir: P > 1e-9 ? 1 : P < -1e-9 ? -1 : 0, share: rate > 0 ? Math.abs(P) * live.base / rate : Math.abs(P) / pmax,
+          over: (now.loading[k] ?? 0) >= 100 };
+      });
+    }
+    dots.set(carry ? dotPaths(c, G, carry, X, Y, vw, vh) : [], c.lines.length, !values, s.paused);
 
     if (rubber) {
       gOver.append("line").attr("class", "rubber").attr("x1", rubber.x0).attr("y1", rubber.y0)
@@ -909,9 +972,44 @@ registerDoc("canvas", (el) => {
     }
   };
 
-  /** The branches on screen that carry power, as pixel polylines in the
-   *  direction of the flow (P_ij > 0: From -> To). Speed follows |P| as a
-   *  share of the branch's Rate, or of the largest flow where it has none. */
+  /** kA as written on the diagram: 3.95, 12.4, 103. */
+  const kA = (v: number) => v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2);
+
+  /** The short-circuit chip: the currents at the fault (IEC 60909 names), the fault type, Clear. */
+  function drawFault(fault: State["fault"], fa: ReturnType<typeof faultAnswer>,
+    flt: ReturnType<typeof faultAnswer>): void {
+    fch.hidden = !fault;
+    if (!fault) return;
+    fchKind.value = fault.kind;
+    const words = FAULT_KINDS.find(([id]) => id === fault.kind)?.[1] ?? fault.kind;
+    const head = `${words} short circuit at bus ${fault.bus + 1}`;
+    const bad = !!fa?.problems;
+    let text = `${head} · working it out...`;
+    if (bad) text = `Short circuit: ${fa!.problems![0] ?? "the data is not complete"}`;
+    else if (flt) {
+      const parts = [head];
+      if (!(flt.ik_ka > 0)) {
+        parts.push(fault.kind === "SLG" || fault.kind === "DLG" ? "no current: no source or no earthed neutral in reach"
+          : "no current: no generator or grid connection in reach");
+      } else {
+        parts.push(`Ik'' ${kA(flt.ik_ka)} kA`, `peak ip ${kA(flt.ip_ka)} kA`);
+        if (flt.ib_ka !== null) parts.push(`breaking Ib ${kA(flt.ib_ka)} kA`);
+        if (flt.sk_mva !== null) parts.push(`Sk'' ${flt.sk_mva.toFixed(0)} MVA`);
+        if (fault.kind === "SLG" || fault.kind === "DLG") parts.push(`earth current ${kA(flt.ie_ka)} kA`);
+      }
+      text = parts.join(" · ");
+    }
+    fchText.textContent = text;
+    fch.title = bad ? fa!.problems!.join("\n")
+      : [text, "IEC 60909: the equivalent voltage source at the fault, largest currents (c = 1.10 above 1 kV), "
+        + `loads left out, buses without a base kV at ${SC_KV} kV. Not checked against IEC TR 60909-4.`,
+      ...(flt?.notes ?? [])].join("\n");
+    fch.classList.toggle("bad", bad);
+    fch.classList.toggle("up", !part.hidden);
+  }
+
+  /** The branches on screen that carry something, as pixel polylines in the
+   *  direction it goes (dir 1: From -> To). Speed follows the share. */
   /** The cascade chip: what is open, what trips next, how it ended. */
   function drawCascade(c: CaseData, steps: CascadeStep[] | null, at: number): void {
     cas.hidden = !steps;
@@ -932,17 +1030,15 @@ registerDoc("canvas", (el) => {
     cas.classList.toggle("up", !part.hidden);
   }
 
-  function dotPaths(c: CaseData, G: Geo, ans: Pick<Live, "flows" | "loading" | "base">, X: (x: number) => number,
+  function dotPaths(c: CaseData, G: Geo, carry: Carry[], X: (x: number) => number,
     Y: (y: number) => number, vw: number, vh: number): DotPath[] {
-    const { flows, base } = ans;
     const out: DotPath[] = [];
-    const pmax = flows.reduce((m, f) => Math.max(m, Math.abs(Number(f.P_ij)) || 0), 0);
     // how far a route's end is from a bus bar, in diagram units
     const off = (p: Pt, i: number) =>
       Math.hypot(Math.max(Math.abs(p[0] - G.cx[i]!) - G.w[i]! / 2, 0), p[1] - G.cy[i]!);
     G.routes.forEach((route, k) => {
-      const P = Number(flows[k]?.P_ij);
-      if (!route || route.length < 2 || !(Math.abs(P) > 1e-9)) return;
+      const w = carry[k];
+      if (!route || route.length < 2 || !w || !w.dir || !(w.share > 0)) return;
       const pts: number[] = [];
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, len = 0;
       route.forEach((p, j) => {
@@ -954,15 +1050,13 @@ registerDoc("canvas", (el) => {
       if (x1 < 0 || x0 > vw || y1 < 0 || y0 > vh || !(len > 0)) return;   // off screen
       const from = num(c.lines[k]!.From) - 1;
       const fromFirst = off(route[0]!, from) <= off(route[route.length - 1]!, from);
-      if (fromFirst !== P > 0) {   // run the points the way the power goes
+      if (fromFirst !== w.dir > 0) {   // run the points the way it goes
         for (let a = 0, b = pts.length - 2; a < b; a += 2, b -= 2) {
           [pts[a], pts[b]] = [pts[b]!, pts[a]!];
           [pts[a + 1], pts[b + 1]] = [pts[b + 1]!, pts[a + 1]!];
         }
       }
-      const rate = num(c.lines[k]!.Rate);
-      const share = rate > 0 ? Math.abs(P) * base / rate : Math.abs(P) / pmax;
-      out.push({ k, pts, len, speed: DOT_SLOW + DOT_SPEED * Math.min(share, 1.5), over: (ans.loading[k] ?? 0) >= 100 });
+      out.push({ k, pts, len, speed: DOT_SLOW + DOT_SPEED * Math.min(w.share, 1.5), over: w.over });
     });
     return out;
   }
@@ -1070,6 +1164,8 @@ registerDoc("canvas", (el) => {
         if (b.Type !== "PQ") log("warn", `Bus ${hit.i + 1} is a ${String(b.Type)} bus: its generator holds the voltage, `
           + "so a switched bank there would never act. Put it on a PQ bus.");
       }
+    } else if (tool === "fault") {   // a short circuit at that bus; the same bus again clears it
+      if (hit && onBus) placeFault(getState().fault?.bus === hit.i ? null : hit.i);
     } else if (tool === "delete") {
       if (hit) remove(c, hit);
     } else if (tool !== "line" && tool !== "trafo") {
@@ -1230,6 +1326,7 @@ registerDoc("canvas", (el) => {
   };
   subscribe(onState);
   onLive((a) => { syncCascade(a); schedule(); });
+  onFault(schedule);
   syncCascade(liveAnswer());
   onState(getState());
 });

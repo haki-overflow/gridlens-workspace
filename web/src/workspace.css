@@ -354,6 +354,10 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
   border: 1px solid var(--axis); cursor: pointer; }
 .cascade-chip .cbtn:hover { background: var(--hover); }
 .cascade-chip .cbtn[hidden] { display: none; }
+/* short circuit on the diagram: the bolt at the faulted bus, kA on the branches, the chip's fault type */
+.fault-bolt { fill: var(--red); stroke: var(--canvas); stroke-width: 1px; pointer-events: none; }
+.flow-label.fault-label { fill: var(--red); }
+.cascade-chip select.cbtn { height: 20px; padding: 0 2px; }
 .outage-chip[hidden], .canvas-warn[hidden], .live-warn[hidden], .layout-chip[hidden], .cascade-chip[hidden] { display: none; }
 .bus-hit { cursor: move; }
 
