@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, MOTOR_SIZE, STARTERS, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
+import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, MOTOR_SIZE, PULSES, STARTERS, converterPatch, showHarmonics, startMotor, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -310,6 +310,32 @@ function motorGroup(c: CaseData, i: number, s: State): HTMLElement {
   return g;
 }
 
+/** Converter load at bus i: how much of the load it draws, its pulse number, and the harmonics (harmonics.py). */
+function convGroup(c: CaseData, i: number, s: State): HTMLElement {
+  const b = c.bus[i] ?? {};
+  const size = Number(b.Conv) || 0;
+  const [g, body] = group("Converter", size > 0);
+  const actual = c.settings.units === "actual";
+  const f = numInput(b.Conv ?? 0, (v) => editBus(cur(c), i, { Conv: v }));
+  f.dataset.testid = "conv-size";
+  f.title = "How much of this bus's load (Pd) is drawn through a converter: a rectifier, a drive, a magnet power "
+    + "supply. It is part of Pd, not extra, so the load flow does not change; it feeds harmonic currents into the network.";
+  const pl = labelledSelect(PULSES.map((p) => [p, `${p}-pulse`] as [string, string]), Number(b.Pulse) === 12 ? "12" : "6",
+    (v) => editBus(cur(c), i, { Pulse: Number(v) }));
+  pl.dataset.testid = "conv-pulse";
+  pl.title = "6-pulse: harmonics 5, 7, 11, 13 ... 12-pulse (two bridges behind a phase-shifting transformer): the 5th "
+    + "and 7th cancel, 11, 13, 23, 25 ... are left.";
+  body.append(row("Converter load", f, actual ? "MW" : "pu"), row("Pulses", pl));
+  const go = actionBtn(s.harm ? "Stop showing the harmonics" : size > 0 ? "Show the harmonics" : "Add a converter and show the harmonics", () => {
+    if (s.harm) return showHarmonics(false);
+    if (size > 0) return showHarmonics(null);
+    editBus(cur(c), i, converterPatch(c, b), { harm: { order: null }, fault: null, motor: null });
+  });
+  go.dataset.testid = "conv-show";
+  body.append(go);
+  return g;
+}
+
 function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const b = c.bus[i] ?? {};
   const box = h("div", "props");
@@ -336,7 +362,7 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
     box.append(gl);
   }
   box.prepend(g);
-  box.append(bankGroup(c, i, s), motorGroup(c, i, s));
+  box.append(bankGroup(c, i, s), motorGroup(c, i, s), convGroup(c, i, s));
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete bus ${i + 1}`, () => delBus(cur(c), i), true));
   box.append(acts, addActs(c, i + 1));
@@ -438,7 +464,7 @@ export function paintProps(el: HTMLElement, s: State): void {
   // a line's breaker state is part of the key: its button keeps the focus, and the panel must still follow
   const brk = sel?.kind === "branch" && c.lines[sel.index] ? `:${isOpen(c.lines[sel.index]!)}:`
     + `${!!(s.live && liveAnswer()?.cascade?.steps.some((x) => x.trip === sel.index))}`
-    : sel?.kind === "bus" ? `:${s.motor?.bus === sel.index}` : "";   // so is a bus's motor start (its button)
+    : sel?.kind === "bus" ? `:${s.motor?.bus === sel.index}:${!!s.harm}` : "";   // so is a bus's motor start, and the harmonics (their buttons)
   const key = sel ? `${sel.kind}:${sel.index}:${c.bus.length}:${c.lines.length}:${c.settings.qlim}${brk}` : `project:${c.settings.qlim}`;
   const onBrk = (document.activeElement as HTMLElement | null)?.dataset?.testid === "breaker";
   // a slider held down counts as focused (not every browser focuses one on click)
