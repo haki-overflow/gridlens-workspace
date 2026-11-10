@@ -188,6 +188,8 @@ export const VIEWS: ViewDef[] = [
     subs: [{ id: "iec", label: "IEC 60909", doc: "short-circuit" },
       { id: "quick", label: "Classical (3-phase)", doc: "fault-levels" },
       { id: "detailed", label: "Detailed (SLG, LL, DLG)", doc: "faults" }] },
+  { id: "quality", label: "Power quality", hint: "Harmonics from converter loads", needsRun: false,
+    subs: [{ id: "harmonics", label: "Harmonics", doc: "harmonics" }] },
   { id: "working", label: "Show working", hint: "The maths, step by step", needsRun: true,
     subs: [{ id: "ybus", label: "Admittance matrix (Ybus)", doc: "ybus" },
       { id: "iterations", label: "Iterations", doc: "iterations" },
@@ -290,6 +292,7 @@ export interface State {
   hour: number | null; // the 24 h day: the hour on the diagram (0 to 24); null = the case as entered
   fault: FaultAt | null; // a short circuit shown on the diagram: the bus (row index) and the fault type
   motor: { bus: number } | null; // a motor start shown on the diagram: the bus (row index) whose motor starts
+  harm: { order: number | null } | null; // harmonics shown on the diagram: one order, or null = all of them (THD)
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -306,7 +309,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  live: true, paused: false, hour: null, fault: null, motor: null, openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, paused: false, hour: null, fault: null, motor: null, harm: null, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });
@@ -350,6 +353,7 @@ export function setState(patch: Partial<State>, history = true): void {
     dropLive();
     if (!("fault" in patch)) patch = { ...patch, fault: null };   // it belonged to the case that is gone
     if (!("motor" in patch)) patch = { ...patch, motor: null };
+    if (!("harm" in patch)) patch = { ...patch, harm: null };
   }
   if (history && "case" in patch && patch.case !== state.case && state.case) {
     undoStack.push(state.case);
@@ -361,6 +365,7 @@ export function setState(patch: Partial<State>, history = true): void {
   wantLive();
   wantFault();
   wantMotor();
+  wantHarm();
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     try {
@@ -406,9 +411,10 @@ export function caseSig(c: CaseData | null): string | null {
   // Solar and the day curves only count at an hour of the day (daySig): Run
   // solves the case as entered. The short-circuit data (Sk, Sr, Xd, K0, Vector)
   // only count for a fault (faultSig), the motors (Motor, Starter) for a motor
-  // start (motorSig): no load flow uses them
+  // start (motorSig), the converters (Conv, Pulse) for the harmonics: no load
+  // flow uses them
   return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, Sk: _k, Sr: _r, Xd: _d, K0: _z, Motor: _m,
-    Starter: _t, ...b }) => b),
+    Starter: _t, Conv: _c, Pulse: _p, ...b }) => b),
     c.lines.map(({ K0: _z, Vector: _v, ...l }) => l), c.settings]) : null;
 }
 
@@ -775,7 +781,7 @@ async function faultSolve(): Promise<void> {
 export function placeFault(i: number | null): void {
   if (i === null) {
     if (state.fault) setState({ fault: null });
-  } else setState({ fault: { bus: i, kind: state.fault?.kind ?? "3-phase" }, motor: null });
+  } else setState({ fault: { bus: i, kind: state.fault?.kind ?? "3-phase" }, motor: null, harm: null });
 }
 
 export function setFaultKind(kind: string): void {
@@ -888,7 +894,122 @@ async function motorSolve(): Promise<void> {
 export function startMotor(i: number | null): void {
   if (i === null) {
     if (state.motor) setState({ motor: null });
-  } else setState({ motor: { bus: i }, fault: null });
+  } else setState({ motor: { bus: i }, fault: null, harm: null });
+}
+
+// ---- harmonics ---------------------------------------------------------
+
+// Harmonics from converter loads (harmonics.py): State.harm says the
+// diagram shows them (one order, or all of them as THD), and /api/harmonics
+// answers the distortion at every bus and the harmonic current in every
+// branch, for every order at once (so picking an order asks nothing new).
+// Kept out of the state like the fault: one request in flight, the newest
+// case wins, dropped when the case is replaced. It shows the case as
+// entered (not the hour of the day), as Run does.
+export interface HarmScan { bus: number; h: number[]; z_ohm: number[]; peaks: { h: number; z_ohm: number }[]; words: string }
+export interface HarmAns {
+  key: string;            // the case it was worked out for
+  orders: number[];       // the orders the converters feed in
+  buses: Rec[];           // Bus, kV, V1 (pu), THD (%), Limit (%), Largest, Largest (%), Limit one (%), OK
+  vh: number[][];         // % of the bus's own voltage, bus x order
+  branches: { From: number[]; To: number[]; i_rms: number[]; i1: number[]; ih: number[][]; dir: number[]; dir_h: number[][] };
+  converters: { bus: number; mw: number; pulse: number; i1_a: number; thd_i: number }[];
+  summary: { verdict: "none" | "ok" | "over"; worst_bus: number | null; worst_thd: number | null; limit: number | null;
+    over: number[]; words: string };
+  scan: HarmScan | null;
+  base: number; freq: number;
+  notes: string[];
+  problems?: string[];    // bad data: nothing else is filled in
+}
+
+export const CONV_SIZE = 0.05;      // pu, the load a new converter brings to a bus that has none (MW x base in actual units)
+export const PULSES = ["6", "12"];
+/** 5 -> "5th", 23 -> "23rd". */
+export const nth = (k: number) => `${k}${k % 100 >= 10 && k % 100 <= 20 ? "th" : ["th", "st", "nd", "rd"][k % 10] ?? "th"}`;
+
+let harmAns: HarmAns | null = null;
+const harmListeners = new Set<(a: HarmAns | null) => void>();
+let harmCase: CaseData | null = null;   // last looked at
+let harmKey: string | null = null;      // asked for, or already answered
+let harmBusy = false, harmAgain = false, harmGen = 0;
+
+export const harmAnswer = () => harmAns;
+
+export function onHarm(fn: (a: HarmAns | null) => void): () => void {
+  harmListeners.add(fn);
+  return () => harmListeners.delete(fn);
+}
+
+function setHarm(a: HarmAns | null): void {
+  if (a === harmAns) return;
+  harmAns = a;
+  for (const fn of harmListeners) fn(a);
+}
+
+/** Called after every state change: ask again when the case changed while the harmonics are shown. */
+function wantHarm(): void {
+  const c = state.case;
+  if (!state.harm || !c) {
+    if (harmKey !== null || harmAns) {
+      harmGen += 1;
+      harmCase = harmKey = null;
+      setHarm(null);
+    }
+    return;
+  }
+  if (c === harmCase) return;
+  harmCase = c;
+  const key = faultSig(c);   // everything but the bar positions
+  if (key === harmKey) return;
+  harmKey = key;
+  void harmSolve();
+}
+
+async function harmSolve(): Promise<void> {
+  if (harmBusy) {
+    harmAgain = true;
+    return;
+  }
+  harmBusy = true;
+  try {
+    do {
+      harmAgain = false;
+      const c = state.case, key = harmKey, gen = harmGen;
+      if (!c || !state.harm || key === null) break;
+      try {
+        const out = await call<Omit<HarmAns, "key">>("POST", "/api/harmonics?soft=true", { case: c, kv: SC_KV });
+        if (gen === harmGen && !harmAgain) {
+          setHarm({ ...out, key });
+          if (!out.problems && out.summary.verdict !== "none") {
+            log(out.summary.verdict === "ok" ? "info" : "warn", `Harmonics: ${out.summary.words}`);
+          }
+        }
+      } catch (e) {
+        if (gen !== harmGen) continue;
+        setHarm(null);
+        harmKey = null;   // asked again on the next change
+        report(e, "The harmonics");
+      }
+    } while (harmAgain);
+  } finally {
+    harmBusy = false;
+  }
+}
+
+/** What putting a converter on bus b changes: its whole load is drawn through
+ *  it; a bus without a load gets one of CONV_SIZE first. */
+export function converterPatch(c: CaseData, b: Rec): Rec {
+  const pd = Number(b.Pd) || 0;
+  if (pd > 0) return { Conv: pd };
+  const size = c.settings.units === "actual" ? CONV_SIZE * c.settings.base : CONV_SIZE;
+  return { Pd: size, Qd: 0.4 * size, Conv: size };
+}
+
+/** Show the harmonics on the diagram (order null = all of them, as THD), or with false stop showing them. */
+export function showHarmonics(order: number | null | false): void {
+  if (order === false) {
+    if (state.harm) setState({ harm: null });
+  } else setState({ harm: { order }, fault: null, motor: null });
 }
 
 export function isStale(s: State = state): boolean {
