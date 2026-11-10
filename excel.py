@@ -19,10 +19,11 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
 BUS = ["Num", "Name", "Type", "kV", "V", "Va", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
-       "Solar", "Bank", "Motor", "Starter", "x", "y"]
+       "Solar", "Bank", "Motor", "Starter", "Conv", "Pulse", "x", "y"]
 BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"]
 NEED_BUS, NEED_BRANCH = ("Type",), ("From", "To", "R", "X")
-# always in the sheets; the others (Solar, Bank, Motor, Starter, x, y, Ctrl, Vref, Shift) only when used
+# always in the sheets; the others (Solar, Bank, Motor, Starter, Conv, Pulse, x,
+# y, Ctrl, Vref, Shift) only when used
 BASIC = {"Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
          "From", "To", "R", "X", "B", "Tap", "Rate", "InService", "Kind"}
 SETTINGS = ("Name", "Base MVA", "Units", "Frequency (Hz)")
@@ -46,6 +47,8 @@ HELP = {
     "Bank": ("Switched capacitor bank, 4 steps, PQ buses only", "pu", "MVAr"),
     "Motor": ("Induction motor to start (rated output; the load flow ignores it)", "pu", "MW"),
     "Starter": ("Motor starter: DOL, Star-delta or Autotransformer (65 %)", "", ""),
+    "Conv": ("Converter load: the part of Pd drawn through a converter (harmonics)", "pu", "MW"),
+    "Pulse": ("Converter pulse number: 6 or 12", "", ""),
     "x": ("Diagram position (leave empty: GridLens lays it out)", "", ""),
     "y": ("Diagram position", "", ""),
     "From": ("From bus number (a transformer's tap side)", "", ""),
@@ -137,6 +140,8 @@ def template(case=None):
     if "Starter" in bus:
         _choice(wb_bus, wb_bus.cell(1, keep(bus, BUS).index("Starter") + 1).column_letter,
                 ["DOL", "Star-delta", "Autotransformer"])
+    if "Pulse" in bus:
+        _choice(wb_bus, wb_bus.cell(1, keep(bus, BUS).index("Pulse") + 1).column_letter, ["6", "12"])
     cols = keep(lines, BRANCH)
     wb_br = _sheet(wb, "Branches", cols, lines.to_dict("records"), units)
     if "Kind" in cols:

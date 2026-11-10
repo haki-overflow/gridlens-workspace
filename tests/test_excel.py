@@ -135,3 +135,14 @@ def test_api_template_export_and_import_round_trip():
 def test_api_bad_workbook_is_a_422():
     r = client.post("/api/import", json={"filename": "x.xlsx", "data": base64.b64encode(b"nope").decode()})
     assert r.status_code == 422 and "not an Excel workbook" in r.json()["problems"][0]
+
+
+def test_converter_columns_survive_the_trip():
+    bus, lines = gridcore.CASES["5-bus (demo)"]
+    bus = bus.assign(Conv=[0.0, 0.1, 0.0, 0.0, 0.0], Pulse=[None, 12, None, None, None])
+    raw = excel.template({"name": "c", "bus": bus.to_dict("records"),
+                          "lines": lines.to_dict("records"), "settings": CFG})
+    head = [c.value for c in load_workbook(io.BytesIO(raw))["Buses"][1]]
+    assert head.index("Conv") + 1 == head.index("Pulse") and "Motor" not in head
+    back = excel.read(raw)["bus"]
+    assert back["Conv"].tolist() == [0.0, 0.1, 0.0, 0.0, 0.0] and back["Pulse"].iloc[1] == 12
