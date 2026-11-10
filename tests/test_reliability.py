@@ -194,3 +194,15 @@ def test_api_reliability_problems():
     assert client.post("/api/reliability", json=case).status_code == 422
     j = client.post("/api/reliability?soft=true", json=case).json()
     assert j["problems"][0].startswith("Reliability: Ups")
+
+
+def test_excel_keeps_the_cable_and_reliability_columns():
+    import excel
+    b, l = chain(Ups=[0.0, 0.0, 8.0], Kind=["line", "cable"], Fail=[np.nan, 0.2], Repair=[np.nan, 48.0])
+    l = l.assign(Cable=["", "11 kV 3-core 185 mm2"], Km=[np.nan, 2.0])
+    back = excel.read(excel.template(dict(name="t", bus=b[["Type", "V", "Pd", "Qd", "Ups"]],
+                                          lines=l[["From", "To", "R", "X", "Kind", "Cable", "Km", "Fail", "Repair"]],
+                                          settings={})))
+    assert back["bus"]["Ups"].tolist() == [0, 0, 8]
+    assert back["lines"]["Kind"].tolist() == ["line", "cable"]
+    assert back["lines"]["Cable"].iloc[1] == "11 kV 3-core 185 mm2" and back["lines"]["Repair"].iloc[1] == 48

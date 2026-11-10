@@ -19,12 +19,12 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
 BUS = ["Num", "Name", "Type", "kV", "V", "Va", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
-       "Solar", "Bank", "Motor", "Starter", "Conv", "Pulse", "x", "y"]
+       "Solar", "Bank", "Motor", "Starter", "Conv", "Pulse", "Ups", "x", "y"]
 BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind",
-          "Pdc", "Tech", "DcLoss", "Qf", "Qt"]
+          "Pdc", "Tech", "DcLoss", "Qf", "Qt", "Cable", "Km", "Fail", "Repair"]
 NEED_BUS, NEED_BRANCH = ("Type",), ("From", "To", "R", "X")
-# always in the sheets; the others (Solar, Bank, Motor, Starter, Conv, Pulse, x,
-# y, Ctrl, Vref, Shift) only when used
+# always in the sheets; the others (Solar, Bank, Motor, Starter, Conv, Pulse, Ups,
+# x, y, Ctrl, Vref, Shift, the DC, cable and reliability columns) only when used
 BASIC = {"Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
          "From", "To", "R", "X", "B", "Tap", "Rate", "InService", "Kind"}
 SETTINGS = ("Name", "Base MVA", "Units", "Frequency (Hz)")
@@ -50,6 +50,7 @@ HELP = {
     "Starter": ("Motor starter: DOL, Star-delta or Autotransformer (65 %)", "", ""),
     "Conv": ("Converter load: the part of Pd drawn through a converter (harmonics)", "pu", "MW"),
     "Pulse": ("Converter pulse number: 6 or 12", "", ""),
+    "Ups": ("UPS / backup supply: hours it carries the bus's load (reliability study)", "h", "h"),
     "x": ("Diagram position (leave empty: GridLens lays it out)", "", ""),
     "y": ("Diagram position", "", ""),
     "From": ("From bus number (a transformer's tap side)", "", ""),
@@ -62,12 +63,16 @@ HELP = {
     "Shift": ("Phase shift", "deg", "deg"),
     "Rate": ("Rating, 0 = none", "MVA", "MVA"),
     "InService": ("1 = in service, 0 = breaker open", "", ""),
-    "Kind": ("line, trafo or dc (a DC link: no R, X, B; give it Pdc)", "", ""),
+    "Kind": ("line, cable, trafo or dc (a DC link: no R, X, B; give it Pdc)", "", ""),
     "Pdc": ("DC link: power taken at From and carried to To (negative: the other way)", "pu", "MW"),
     "Tech": ("DC link: LCC (classic, draws reactive power) or VSC", "", ""),
     "DcLoss": ("DC link: line loss at rated current, % of its rating (Rate)", "%", "%"),
     "Qf": ("VSC link: reactive power fed into the From bus", "pu", "MVAr"),
     "Qt": ("VSC link: reactive power fed into the To bus", "pu", "MVAr"),
+    "Cable": ("Cable type from the library (a label: R, X, B, Rate are what count)", "", ""),
+    "Km": ("Cable length (a label, as Cable)", "km", "km"),
+    "Fail": ("Failures a year (reliability; empty = typical for its kind)", "/yr", "/yr"),
+    "Repair": ("Mean repair time (reliability; empty = typical for its kind)", "h", "h"),
 }
 HEAD = Font(bold=True)
 FILL = PatternFill("solid", fgColor="DDE6F0")
@@ -151,7 +156,7 @@ def template(case=None):
     cols = keep(lines, BRANCH)
     wb_br = _sheet(wb, "Branches", cols, lines.to_dict("records"), units)
     if "Kind" in cols:
-        _choice(wb_br, wb_br.cell(1, cols.index("Kind") + 1).column_letter, ["line", "trafo", "dc"])
+        _choice(wb_br, wb_br.cell(1, cols.index("Kind") + 1).column_letter, ["line", "cable", "trafo", "dc"])
     if "Tech" in cols:
         _choice(wb_br, wb_br.cell(1, cols.index("Tech") + 1).column_letter, ["LCC", "VSC"])
     rm = wb.create_sheet("Read me")
