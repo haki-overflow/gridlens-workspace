@@ -12,6 +12,7 @@ rest (no generator MW limits, no load shedding)."""
 import numpy as np
 import pandas as pd
 
+import controls
 from gridcore import line_loading
 from solver import _on, islands
 from studies import _solve
@@ -70,6 +71,16 @@ def _part(bus, lines, keep, qlim, res, flows):
     return True
 
 
+def settled(bus, lines, qlim=False, start=None):
+    """steady with the tap changers and banks run (controls.py) from start:
+    ((res, flows, dead, collapsed), state). Dark buses are left alone."""
+    def solve(b, l):
+        out = steady(b, l, qlim)
+        return out[0]["V (pu)"].to_numpy(float), out
+    *_, out, state = controls.settle(bus, lines, solve, start)
+    return out, state
+
+
 def cascade(bus, lines, base=100.0, qlim=False):
     """The states the network goes through, as a list of dicts: first the
     case as given (its own open branches out), then one per relay trip.
@@ -77,18 +88,26 @@ def cascade(bus, lines, base=100.0, qlim=False):
     the first; trip_pct: the loading that tripped it; res, flows: over the
     whole case; loading: % of Rate per branch (nan without a Rate, or out);
     dead: bus rows without supply; collapsed: the parts lost to voltage
-    collapse; lost_mw: load on the dead buses; loss_mw: line losses."""
+    collapse; lost_mw: load on the dead buses; loss_mw: line losses.
+    With tap changers or banks in the case (controls.py) they act in every
+    state, from where they ended in the state before; controls: their
+    state (None without any)."""
     lines = lines.copy()
     lines["InService"] = _on(lines).astype(float)
     pd_mw = bus["Pd"].to_numpy(float) * base
-    steps, trip, trip_pct = [], None, None
+    steps, trip, trip_pct, ctl = [], None, None, None
+    act = controls.present(bus, lines)
     while True:
-        res, flows, dead, collapsed = steady(bus, lines, qlim)
+        if act:
+            (res, flows, dead, collapsed), ctl = settled(
+                bus, lines, qlim, ctl and (ctl["taps"], ctl["steps"]))
+        else:
+            res, flows, dead, collapsed = steady(bus, lines, qlim)
         pct = np.where(_on(lines), line_loading(flows, lines, base)["Loading (%)"], np.nan)
         steps.append(dict(trip=trip, trip_pct=trip_pct, res=res, flows=flows, loading=pct,
                           dead=np.flatnonzero(dead), collapsed=collapsed,
                           lost_mw=float(pd_mw[dead].sum()),
-                          loss_mw=float(flows["Loss_P"].sum() * base)))
+                          loss_mw=float(flows["Loss_P"].sum() * base), controls=ctl))
         over = np.flatnonzero(np.nan_to_num(pct) > 100 + 1e-9)
         if not len(over):
             return steps

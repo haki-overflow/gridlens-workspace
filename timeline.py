@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 import cascade as cascade_study
+import controls
 import gridcore
 from solver import _on
 
@@ -74,9 +75,14 @@ def state(bus, lines, base, method="Newton-Raphson", tol=1e-8, qlim=False, init=
           fallback=True):
     """What the diagram shows for these tables: the load flow (as
     gridcore.loadflow), or with a breaker open the end of the cascade
-    (cascade.py). (res, flows, loading %, dead bus rows, relay trips, ok)."""
+    (cascade.py); tap changers and banks act in either (controls.py).
+    (res, flows, loading %, dead bus rows, relay trips, ok)."""
     if _on(lines).all():
-        res, flows, ok, *_ = gridcore.loadflow(bus, lines, method, tol, qlim, init, fallback)
+        def solve(b, l):
+            out = gridcore.loadflow(b, l, method, tol, qlim, init, fallback)
+            return (out[0]["V (pu)"].to_numpy(float) if out[2] else None), out
+        res, flows, ok, *_ = controls.settle(bus, lines, solve)[2] \
+            if controls.present(bus, lines) else solve(bus, lines)[1]
         pct = gridcore.line_loading(flows, lines, base)["Loading (%)"].to_numpy(float)
         return res, flows, pct, np.zeros(0, int), 0, bool(ok)
     steps = cascade_study.cascade(bus, lines, base, qlim)

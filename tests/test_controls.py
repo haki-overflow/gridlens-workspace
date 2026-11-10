@@ -108,3 +108,42 @@ def test_controls_off_with_taps_or_shunts_off():
     b, l, probs, notes = gridcore.prep_case(bus, lines, dict(CFG, taps=False, shunts=False))
     assert not probs and not controls.present(b, l)
     assert any("Tap changers" in n for n in notes) and any("Switched banks" in n for n in notes)
+
+
+# ------------------------------------------------------------------- API
+from fastapi.testclient import TestClient  # noqa: E402
+
+from api.server import app  # noqa: E402
+
+client = TestClient(app)
+
+
+def body(**kw):
+    b, l = feeder(**kw)
+    return {"bus": b.to_dict("records"), "lines": l.assign(Rate=[0.0, 0.0]).to_dict("records"),
+            "settings": dict(CFG)}
+
+
+def test_api_loadflow_runs_the_controls_and_the_study_holds_them():
+    case = body(ctrl=2, bank=0.8)
+    live = client.post("/api/loadflow", json=case).json()
+    ctl = live["controls"]
+    assert ctl["settled"] and ctl["taps"][1] is None and ctl["steps"][:2] == [None, None]
+    assert ctl["of"] == controls.BANK_STEPS and ctl["log"]
+    assert abs(live["res"][1]["V (pu)"] - 1.0) <= BAND
+    study = client.post("/api/study", json=case).json()
+    assert [r["V (pu)"] for r in study["res"]] == pytest.approx(
+        [r["V (pu)"] for r in live["res"]], abs=1e-9)
+    plain = client.post("/api/loadflow", json=body()).json()
+    assert "controls" not in plain
+
+
+def test_api_cascade_and_day_follow_the_controls():
+    case = body(ctrl=2)
+    cas = client.post("/api/cascade", json=case).json()
+    assert cas["steps"][0]["controls"]["taps"] == client.post(
+        "/api/loadflow", json=case).json()["controls"]["taps"]
+    day = client.post("/api/timeline", json=case).json()["rows"]
+    assert all(r["ok"] for r in day)
+    noon = client.post("/api/loadflow?hour=12", json=case).json()
+    assert noon["controls"]["settled"]

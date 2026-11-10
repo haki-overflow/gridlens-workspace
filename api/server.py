@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import cascade as cascade_study
+import controls
 import gridcore
 import figures
 import formats
@@ -215,18 +216,37 @@ def _moment(case, b, b_at, hour, res, dead=()):
 
 
 def _loadflow(case, hour=None):
-    """Main load flow as run_study does it (Q limits when on): b, l, res,
-    flows, ok, hist, b_lf (bus types after Q-limit switching), qlog. hour:
-    solved at that hour of the case's day (b stays the table as entered)."""
-    b0, l, _ = _prep(case)
-    b = _at_hour(case, b0, hour)
+    """Main load flow as run_study does it (Q limits when on), with the tap
+    changers and switched banks run (controls.py): b, l, res, flows, ok,
+    hist, b_lf (bus types after Q-limit switching), qlog, ctl. b and l hold
+    the controls where they ended (Tap moved, banks in Bs); ctl is their
+    state as JSON (None without any). hour: solved at that hour of the
+    case's day (b keeps the loads as entered)."""
+    b0, l0, _ = _prep(case)
+    _at_hour(case, b0, hour)            # a bad hour or day is a 422 before any solve
     s = case.settings
 
+    def solve(b, l):
+        out = gridcore.loadflow(_at_hour(case, b, hour), l, s.method, s.tol, s.qlim,
+                                s.init, s.fallback)
+        return (out[0]["V (pu)"].to_numpy(float) if out[2] else None), out
+
     def run():
-        res, flows, ok, hist, b_lf, qlog, *_ = gridcore.loadflow(
-            b, l, s.method, s.tol, s.qlim, s.init, s.fallback)
-        return b0, l, res, flows, ok, hist, b_lf, qlog
+        if not controls.present(b0, l0):
+            return (b0, l0, *solve(b0, l0)[1][:6], None)
+        b, l, out, state = controls.settle(b0, l0, solve)
+        return (b, l, *out[:6], _ctl(state))
     return _guard(run, "Load flow")
+
+
+def _ctl(state):
+    """A controls state (controls.settle) as JSON: taps per branch (null where
+    fixed), steps per bus (bank steps in, null where none, of
+    controls.BANK_STEPS), log, settled."""
+    return None if state is None else {
+        "taps": to_json(state["taps"]),
+        "steps": [None if n < 0 else int(n) for n in state["steps"]],
+        "of": controls.BANK_STEPS, "log": to_json(state["log"]), "settled": state["settled"]}
 
 
 def _bus_kv(b, default):
@@ -287,10 +307,24 @@ def _study(case, b, l, notes, progress=None):
             "notes": notes}
 
 
+def _held(case, b, l, notes):
+    """Tables with the tap changers and banks where the load flow leaves
+    them, for the studies that hold them there (N-1, P-V curve)."""
+    if not controls.present(b, l):
+        return b, l, notes
+    b, l, *_, ctl = _loadflow(case)
+    if not ctl["settled"]:
+        notes = notes + ["The tap changers and switched banks did not come to rest; the study "
+                         "holds them where they stopped."]
+    return b, l, notes
+
+
 @app.post("/api/study")
 def study(case: Case):
+    """The full study. Tap changers and switched banks act in the load flow
+    and are then held where they ended for the N-1 table and the P-V curve."""
     b, l, notes = _prep(case)
-    return _study(case, b, l, notes)
+    return _study(case, *_held(case, b, l, notes))
 
 
 @app.post("/api/loadflow")
@@ -304,9 +338,11 @@ def loadflow(case: Case, soft: bool = False, hour: Optional[float] = None):
     browser logs every 4xx as an error.
     ?hour= (0 to 24): the load flow at that hour of the case's day
     (timeline.py: loads scaled, solar fed in); the answer then has day
-    {hour, load_mw, solar_mw, slack_mw}. Without it the case as entered."""
+    {hour, load_mw, solar_mw, slack_mw}. Without it the case as entered.
+    Tap changers and switched banks (controls.py) act before the answer;
+    controls is then their state (taps, steps, log, settled)."""
     try:
-        b, l, res, flows, ok, hist, _, _ = _loadflow(case, hour)
+        b, l, res, flows, ok, hist, _, _, ctl = _loadflow(case, hour)
     except Problems as e:
         if not soft:
             raise
@@ -317,6 +353,8 @@ def loadflow(case: Case, soft: bool = False, hour: Optional[float] = None):
         "iterations": len(hist) - 1, "base": base,
         "loss_mw": float(flows["Loss_P"].sum() * base),
         "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())}
+    if ctl:
+        out["controls"] = ctl
     if hour is not None:
         out["day"] = _moment(case, b, _at_hour(case, b, hour), hour, res)
     # a ready JSONResponse: FastAPI's own encoder would walk every number again
@@ -333,7 +371,8 @@ def cascade(case: Case, soft: bool = False, hour: Optional[float] = None):
     flows and loading as /api/loadflow, dead (bus numbers without supply),
     collapsed (parts lost to voltage collapse), lost_mw, loss_mw. open lists
     the rows out of service in the case itself. ?soft=true and ?hour= as
-    /api/loadflow (day is the readout of the last step)."""
+    /api/loadflow (day is the readout of the last step). Tap changers and
+    banks act in every step, from where they were in the step before."""
     try:
         b0, l, notes = _prep(case, open_ok=True)
         b = _at_hour(case, b0, hour)
@@ -352,7 +391,9 @@ def cascade(case: Case, soft: bool = False, hour: Optional[float] = None):
                    "flows": to_json(s["flows"]), "loading": to_json(s["loading"]),
                    "dead": [int(i) + 1 for i in s["dead"]],
                    "collapsed": [[i + 1 for i in part] for part in s["collapsed"]],
-                   "lost_mw": s["lost_mw"], "loss_mw": s["loss_mw"]} for s in steps]})
+                   "lost_mw": s["lost_mw"], "loss_mw": s["loss_mw"],
+                   **({"controls": _ctl(s["controls"])} if s["controls"] else {})}
+                  for s in steps]})
 
 
 @app.get("/api/day")
@@ -409,6 +450,8 @@ def job_start(body: JobIn):
     is a 422 here, not a failed job). Poll GET /api/jobs/{id} for progress
     and, once status is "done", the result."""
     b, l, notes = _prep(body.case, open_ok=body.kind == "layout")
+    if body.kind == "study":
+        b, l, notes = _held(body.case, b, l, notes)
     work = JOBS[body.kind]
     return jobs.start(body.kind, lambda progress: work(body.case, b, l, notes, progress))
 
@@ -504,7 +547,7 @@ def _teaching_size(case):
 @app.post("/api/ybus")
 def ybus(case: Case):
     _teaching_size(case)
-    _, l, _, _, _, _, b_lf, _ = _loadflow(case)
+    _, l, _, _, _, _, b_lf, *_ = _loadflow(case)
     parts = _guard(lambda: W.ybus_parts(b_lf, l), "Ybus")
     return {"parts": to_json(parts), "Y": to_json(build_ybus(len(b_lf), l, b_lf))}
 
@@ -512,7 +555,7 @@ def ybus(case: Case):
 @app.post("/api/iterations")
 def iterations(body: IterIn):
     _teaching_size(body.case)
-    _, l, _, _, _, _, b_lf, _ = _loadflow(body.case)
+    _, l, _, _, _, _, b_lf, *_ = _loadflow(body.case)
     method = body.method or body.case.settings.method
     tol = body.tol or (1e-6 if method == "Gauss-Seidel" else 1e-8)
 
@@ -530,7 +573,7 @@ def iterations(body: IterIn):
 @app.post("/api/answer")
 def answer(body: AnswerIn):
     _teaching_size(body.case)
-    _, l, res, flows, _, _, b_lf, _ = _loadflow(body.case)
+    _, l, res, flows, _, _, b_lf, *_ = _loadflow(body.case)
     s = body.case.settings
     conv = None if body.conversion is None else \
         {k: frame(v) for k, v in body.conversion.items()}
