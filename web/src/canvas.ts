@@ -31,8 +31,8 @@ type Pt = [number, number];
 interface Layout { cx: number[]; cy: number[]; w: number[]; routes: Pt[][] }
 interface Geo { cx: number[]; cy: number[]; w: number[]; routes: (Pt[] | null)[] }
 interface Drag { i: number; x: number; y: number }
-interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar"; i: number; breaker?: boolean }
-type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "delete";
+interface Hit { kind: "bus" | "branch" | "gen" | "load" | "solar" | "bank"; i: number; breaker?: boolean }
+type Tool = "select" | "bus" | "line" | "trafo" | "gen" | "load" | "solar" | "bank" | "delete";
 
 const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "select", label: "Select", key: "V",
@@ -47,7 +47,11 @@ const TOOLS: { id: Tool; label: string; key: string; hint: string }[] = [
   { id: "load", label: "Load", key: "D", hint: "Click a bus to add a load (Pd 0.5, Qd 0.2 pu)." },
   { id: "solar", label: "Solar", key: "S",
     hint: "Click a bus to add solar panels (peak 0.2 pu). Turn on Day in the toolbar to see them follow the sun." },
-  { id: "delete", label: "Delete", key: "Del", hint: "Click a bus, line, generator, load or solar to remove it." },
+  { id: "bank", label: "Capacitor", key: "C",
+    hint: "Click a PQ bus to add a switched capacitor bank (0.2 pu in 4 steps): in live mode it switches "
+      + "itself in below 0.98 pu and out above 1.02 pu." },
+  { id: "delete", label: "Delete", key: "Del",
+    hint: "Click a bus, line, generator, load, solar or capacitor to remove it." },
 ];
 
 const BAND = (v: number, lo: number, hi: number) =>
@@ -68,6 +72,7 @@ const stored = (v: number) => snap(v) + 0.001;
 const isGen = (b: Rec) => b.Type === "Slack" || b.Type === "PV";
 const isLoad = (b: Rec) => (Number(b.Pd) || 0) !== 0 || (Number(b.Qd) || 0) !== 0;
 const isSolar = (b: Rec) => (Number(b.Solar) || 0) > 0;
+const isBank = (b: Rec) => (Number(b.Bank) || 0) !== 0;
 const DEFAULT_W = 3;
 
 /** x, y of every bus are usable as raw diagram units (not grid cells). */
@@ -727,6 +732,7 @@ registerDoc("canvas", (el) => {
     const relay = new Set(steps ? steps.slice(1, at + 1).map((x) => x.trip!) : []);   // tripped on overload
     const going = steps && at < steps.length - 1 ? steps[at + 1]!.trip : null;         // the next to trip
     const dark = new Set(step ? step.dead : []);
+    const ctl = (step ?? live)?.controls;   // tap changers and banks as they stand on screen
     drawCascade(c, steps, at);
     const resRows = od ? od.res : now ? now.res : fresh?.res;
     const flowRows = od ? od.flows : now ? now.flows : fresh?.flows;
@@ -739,6 +745,9 @@ registerDoc("canvas", (el) => {
       chip.hidden = false;
     } else chip.hidden = true;
 
+    // zoomed out on a big network, only bus numbers are written; names,
+    // voltages, angles and flows come back as you zoom in
+    const names = t.k >= NAMES_K, values = t.k >= 9;
     const line = d3.line<Pt>().x((p) => X(p[0])).y((p) => Y(p[1]));
     G.routes.forEach((pts, k) => {
       if (!pts) return;
@@ -757,6 +766,16 @@ registerDoc("canvas", (el) => {
           gBranch.append("circle").attr("class", `trafo-sym${isSel ? " sel" : ""}`)
             .attr("cx", X(mid[0]) + sgn * 0.65 * r * dir[0]).attr("cy", Y(mid[1]) + sgn * 0.65 * r * dir[1])
             .attr("r", r);
+        }
+        if ((Number(l.Ctrl) || 0) !== 0) {   // on-load tap changer: an arrow across the windings
+          const a = 2.1 * r, hx = X(mid[0]), hy = Y(mid[1]);
+          gBranch.append("path").attr("class", `trafo-sym ultc${isSel ? " sel" : ""}`)
+            .attr("d", `M${hx - a},${hy + a}L${hx + a},${hy - a}M${hx + a - 6},${hy - a}H${hx + a}V${hy - a + 6}`);
+          const tap = ctl?.taps[k];
+          if (values && tap !== null && tap !== undefined) {
+            gText.append("text").attr("class", "angle-label tap-label").attr("x", hx + a + 4).attr("y", hy - a)
+              .attr("dominant-baseline", "central").text(`tap ${tap.toFixed(3)}`);
+          }
         }
       }
       if (tripped || byRelay) {
@@ -788,9 +807,6 @@ registerDoc("canvas", (el) => {
       }
     });
 
-    // zoomed out on a big network, only bus numbers are written; names,
-    // voltages, angles and flows come back as you zoom in
-    const names = t.k >= NAMES_K, values = t.k >= 9;
     const night = s.hour !== null && !!live?.day && live.day.solar_mw <= 0;
     c.bus.forEach((b, i) => {
       const x = G.cx[i]!, y = G.cy[i]!, w = G.w[i]!;
@@ -846,6 +862,22 @@ registerDoc("canvas", (el) => {
           .attr("x", px - Math.max(pw, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(pw, 6))
           .attr("height", Math.max(py + ph - yy - 8, 10))
           .append("title").text(`Solar at bus ${i + 1}${night ? " (the sun is down)" : ""}`);
+      }
+      if (isBank(b)) {   // switched capacitor bank: plates under the middle of the bar, dimmed while all out
+        const n = ctl?.steps[i], of = ctl?.of ?? 4;
+        const cx = X(x), pw = Math.max(0.2 * u, 4), gap = Math.max(0.1 * u, 2), py = yy + 0.5 * u;
+        const cls = `sym bank${n === 0 ? " off" : ""}`;
+        gBus.append("path").attr("class", cls)
+          .attr("d", `M${cx},${yy}V${py}M${cx - pw},${py}H${cx + pw}M${cx - pw},${py + gap}H${cx + pw}`
+            + `M${cx},${py + gap}V${py + gap + 0.2 * u}`);
+        const label = n === null || n === undefined ? `C ${i + 1}` : `C ${n}/${of}`;
+        if (names) gText.append("text").attr("class", "angle-label").attr("x", cx + pw + 4).attr("y", py + gap / 2)
+          .attr("dominant-baseline", "central").text(label);
+        gBus.append("rect").attr("class", "sym-hit").attr("data-hit", `bank:${i}`)
+          .attr("x", cx - Math.max(pw, 6)).attr("y", yy + 8).attr("width", 2 * Math.max(pw, 6))
+          .attr("height", Math.max(py + gap + 0.2 * u - yy - 8, 10))
+          .append("title").text(`Switched bank at bus ${i + 1}`
+            + (n === null || n === undefined ? "" : `: ${n} of ${of} steps in`));
       }
       gText.append("text").attr("class", "bus-label").attr("x", xl + 2).attr("y", yy - 7)
         .text(Number.isFinite(v) && values ? `${i + 1}  ${v.toFixed(3)}` : `${i + 1}`);
@@ -1002,6 +1034,7 @@ registerDoc("canvas", (el) => {
     else if (hit.kind === "branch") delLine(p, hit.i);
     else if (hit.kind === "gen") editBus(p, hit.i, { Type: "PQ", Pg: 0 });
     else if (hit.kind === "solar") editBus(p, hit.i, { Solar: 0 });
+    else if (hit.kind === "bank") editBus(p, hit.i, { Bank: 0 });
     else editBus(p, hit.i, { Pd: 0, Qd: 0 });
   };
 
@@ -1027,6 +1060,16 @@ registerDoc("canvas", (el) => {
         editBus(placed(c), hit.i, { Solar: c.settings.units === "actual" ? 0.2 * c.settings.base : 0.2 },
           { selection: { kind: "bus", index: hit.i } });
       } else if (onBus) setState({ selection: { kind: "bus", index: hit.i } });
+    } else if (tool === "bank") {
+      const b = hit && onBus ? c.bus[hit.i]! : null;
+      if (hit && b && b.Type === "PQ" && !isBank(b)) {   // 0.2 pu, as MVAr where the case is in actual units
+        editBus(placed(c), hit.i, { Bank: c.settings.units === "actual" ? 0.2 * c.settings.base : 0.2 },
+          { selection: { kind: "bus", index: hit.i } });
+      } else if (hit && b) {
+        setState({ selection: { kind: "bus", index: hit.i } });
+        if (b.Type !== "PQ") log("warn", `Bus ${hit.i + 1} is a ${String(b.Type)} bus: its generator holds the voltage, `
+          + "so a switched bank there would never act. Put it on a PQ bus.");
+      }
     } else if (tool === "delete") {
       if (hit) remove(c, hit);
     } else if (tool !== "line" && tool !== "trafo") {

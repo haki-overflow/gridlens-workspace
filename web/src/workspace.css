@@ -402,6 +402,10 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
 .sym.solar.panel { fill: var(--canvas); }
 .sym.solar { stroke: var(--c5); }
 .sym.solar.night { stroke: var(--muted); }
+/* ---- tap changers and switched banks ------------------------------------------- */
+.trafo-sym.ultc { fill: none; }
+.sym.bank { stroke: var(--c1); }
+.sym.bank.off { stroke: var(--muted); }
 
 /* ---- drawing tools ------------------------------------------------------------ */
 .canvas-hint { position: absolute; left: 8px; bottom: 6px; z-index: 2; padding: 2px 8px; font-size: 11.5px;

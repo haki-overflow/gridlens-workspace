@@ -421,7 +421,22 @@ export interface Live {
   day?: Moment;         // asked at an hour of the day: the readout of that moment
   cascade?: Cascade;    // a breaker is open: what the overload relays did (res, flows = the last step)
   play?: boolean;       // a breaker was just clicked: the diagram plays the steps
+  controls?: Controls;  // tap changers and switched banks, where they ended (none in the case: absent)
 }
+
+// Tap changers (ULTC) and switched banks (controls.py): the server moves them
+// between load flows until every controlled voltage is inside its band. A
+// tap holds the bus named in its branch's Ctrl at Vref; a bank (bus column
+// Bank, pu at 1 pu voltage) goes in and out in `of` equal steps.
+export interface Controls {
+  taps: (number | null)[];    // per branch: the tap it ended on, null for a fixed tap
+  steps: (number | null)[];   // per bus: bank steps in, null where there is no bank
+  of: number;                 // steps per bank
+  log: { Round: number; Element: string; Action: string; Detail: string }[];
+  settled: boolean;           // false: the load flow failed or the controls never came to rest
+}
+/** Tap range and step (as controls.py): plus or minus 10 % in 32 steps. */
+export const TAP = { min: 0.9, max: 1.1, step: 0.00625 } as const;
 
 /** One moment of the day (MW): the demand, the solar produced, what the Slack buses generate. */
 export interface Moment { hour: number; load_mw: number; solar_mw: number; slack_mw: number }
@@ -437,6 +452,7 @@ export interface CascadeStep {
   dead: number[];            // bus numbers without supply
   collapsed: number[][];     // parts lost to voltage collapse
   lost_mw: number; loss_mw: number;
+  controls?: Controls;       // the tap changers and banks in this step
 }
 export interface Cascade { steps: CascadeStep[]; open: number[] }
 
@@ -537,7 +553,7 @@ async function cascadeSolve(c: CaseData, at = ""): Promise<Omit<Live, "sig"> & {
   if (out.problems) return { res: [], flows: [], ok: false, iterations: 0, base: 0, loss_mw: 0, loading: [], problems: out.problems };
   const last = out.steps[out.steps.length - 1]!;
   return { res: last.res, flows: last.flows, ok: true, iterations: 0, base: out.base, loss_mw: last.loss_mw,
-    loading: last.loading, day: out.day, cascade: { steps: out.steps, open: out.open } };
+    loading: last.loading, day: out.day, cascade: { steps: out.steps, open: out.open }, controls: last.controls };
 }
 
 // ---- day ---------------------------------------------------------------

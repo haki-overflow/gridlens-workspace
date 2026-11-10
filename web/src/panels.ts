@@ -1,6 +1,6 @@
 // Panels: project tree, properties, output.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Rec, type Settings, type State } from "./app";
+import { TAP, TEACH_MAX, VIEWS, addBus, clearMessages, addLine, delBus, delLine, editBus, editLine, getState, isOpen, isStale, liveAnswer, liveShown, slideBus, toggleBreaker, navigateView, onLive, setState, subscribe, viewOf, type CaseData, type Controls, type Rec, type Settings, type State } from "./app";
 import { h } from "./ui";
 
 // ---- nav ---------------------------------------------------------------
@@ -219,6 +219,70 @@ function slider(c: CaseData, i: number, key: "Pd" | "Pg" | "Solar", label: strin
   return row;
 }
 
+/** A read-only line that follows the live answers while it is on screen
+ *  (the panel itself is not rebuilt for every answer). */
+function liveLine(text: (ctl: Controls | undefined) => string): HTMLInputElement {
+  const out = Object.assign(h("input"), { readOnly: true });
+  const put = () => { out.value = text(liveAnswer()?.controls); };
+  put();
+  const stop = onLive(() => { if (!out.isConnected) stop(); else put(); });
+  return out;
+}
+
+/** Tap position as a step number from the middle (1.0). */
+const tapStep = (a: number) => Math.round((a - 1) / TAP.step);
+const TAP_STEPS = Math.round((TAP.max - 1) / TAP.step);
+
+/** Tap changer of branch i: which end it holds, at what voltage, and where the tap is now. */
+function tapGroup(c: CaseData, i: number, s: State): HTMLElement {
+  const l = c.lines[i] ?? {};
+  const ctrl = Number(l.Ctrl) || 0;
+  const [g, body] = group("Tap changer (on load)", ctrl !== 0);
+  const hold = labelledSelect([["0", "Off (fixed tap)"], [String(l.From), `Bus ${l.From} (From)`],
+    [String(l.To), `Bus ${l.To} (To)`]], String(ctrl), (v) => editLine(cur(c), i, { Ctrl: Number(v) }));
+  hold.dataset.testid = "tap-ctrl";
+  hold.title = "The bus whose voltage the tap changer holds. It moves the tap a step at a time between "
+    + `${TAP.min} and ${TAP.max} (${TAP.step * 100} % a step) until that bus is within 0.01 pu of the target.`;
+  const vr = numInput(l.Vref ?? 1.0, (v) => editLine(cur(c), i, { Vref: v }), 3);
+  vr.dataset.testid = "tap-vref";
+  body.append(row("Holds", hold), row("Target V", vr, "pu"));
+  if (ctrl && s.live) {
+    const now = liveLine((ctl) => {
+      const a = ctl?.taps[i];
+      if (a === null || a === undefined) return "-";
+      const k = tapStep(a);
+      const end = a <= TAP.min + 1e-9 || a >= TAP.max - 1e-9 ? ", end of range" : "";
+      return `${a.toFixed(4)} (step ${k > 0 ? "+" : ""}${k} of ±${TAP_STEPS}${end})`;
+    });
+    now.dataset.testid = "tap-now";
+    body.append(row("Tap now", now));
+  }
+  return g;
+}
+
+/** Switched capacitor bank (or reactor) at bus i, PQ buses only. */
+function bankGroup(c: CaseData, i: number, s: State): HTMLElement {
+  const b = c.bus[i] ?? {};
+  const size = Number(b.Bank) || 0;
+  const [g, body] = group("Switched bank", size !== 0);
+  const actual = c.settings.units === "actual";
+  const f = numInput(b.Bank ?? 0, (v) => editBus(cur(c), i, { Bank: v }));
+  f.dataset.testid = "bank";
+  f.title = "A capacitor bank that switches itself in steps: in when the bus falls below 0.98 pu, out above "
+    + "1.02 pu. Positive = capacitor (raises the voltage), negative = reactor. Size at 1 pu voltage.";
+  body.append(row("Size", f, actual ? "MVAr" : "pu"));
+  if (b.Type !== "PQ") body.append(h("p", "cap", "Only acts on a PQ bus: a generator holds this voltage."));
+  else if (size && s.live) {
+    const now = liveLine((ctl) => {
+      const n = ctl?.steps[i];
+      return n === null || n === undefined ? "-" : `${n} of ${ctl!.of} steps in`;
+    });
+    now.dataset.testid = "bank-now";
+    body.append(row("In now", now));
+  }
+  return g;
+}
+
 function busPanel(c: CaseData, i: number, s: State): HTMLElement {
   const b = c.bus[i] ?? {};
   const box = h("div", "props");
@@ -245,6 +309,7 @@ function busPanel(c: CaseData, i: number, s: State): HTMLElement {
     box.append(gl);
   }
   box.prepend(g);
+  box.append(bankGroup(c, i, s));
   const acts = h("div", "pacts");
   acts.append(actionBtn(`Delete bus ${i + 1}`, () => delBus(cur(c), i), true));
   box.append(acts, addActs(c, i + 1));
@@ -282,6 +347,7 @@ function linePanel(c: CaseData, i: number, s: State): HTMLElement {
     row("Kind", selectInput(["line", "trafo"], l.Kind === "trafo" ? "trafo" : "line",
       (v) => editLine(cur(c), i, { Kind: v }))));
   box.append(g);
+  if (l.Kind === "trafo" || (Number(l.Ctrl) || 0) !== 0) box.append(tapGroup(c, i, s));
   // the breaker: open = the line is out of service; in live mode the overload relays then act
   const steps = s.live ? liveAnswer()?.cascade?.steps : undefined;
   const hit = steps?.find((x) => x.trip === i);

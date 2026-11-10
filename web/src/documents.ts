@@ -773,9 +773,9 @@ function rowEditor(rows: Rec[], cols: string[], onChange: () => void, o: RowEdit
 const BUS_TYPES = ["Slack", "PV", "PQ"];
 const LINE_KINDS = ["line", "trafo"];
 const IN_SERVICE = ["yes", "no"];
-const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Shift", "Rate", "InService", "Kind"];
+const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"];
 const busCols = (c: CaseData) => ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg",
-  ...(c.settings.qlim ? ["Qmin", "Qmax"] : []), "Gs", "Bs"];
+  ...(c.settings.qlim ? ["Qmin", "Qmax"] : []), "Gs", "Bs", "Bank"];
 const GEN_COLS = ["Bus", "Type", "V", "Pg", "Qg", "Qmin", "Qmax"];
 const LOAD_COLS = ["Bus", "Pd", "Qd"];
 const SHUNT_COLS = ["Bus", "Gs", "Bs"];
@@ -792,6 +792,7 @@ function unitLabels(c: CaseData): Record<string, string> {
     Bs: `Bs (${act ? "MVAr" : "pu"})`, R: `R (${act ? "Ω" : "pu"})`, X: `X (${act ? "Ω" : "pu"})`,
     B: `B (${act ? "µS" : "pu"})`, Tap: "Tap", Shift: "Shift (°)", Rate: "Rate (MVA)",
     InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
+    Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
   };
 }
 
@@ -837,6 +838,12 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
         if (Number(l.R ?? 0) === 0 && Number(l.X ?? 0) === 0) { put("line", r, "R", p); put("line", r, "X", p); }
       });
     } else if ((g = /buses ([\d, ]+) have no path to a Slack/.exec(p))) rows(g[1]!).forEach((r) => put("bus", r, "#", p));
+    else if (p.startsWith("Tap control:")) {   // name the branches by From-To
+      const col = p.includes("Vref") ? "Vref" : "Ctrl";
+      for (const x of p.matchAll(/(\d+)-(\d+)/g)) {
+        c.lines.forEach((l, r) => { if (Number(l.From) === Number(x[1]) && Number(l.To) === Number(x[2])) put("line", r, col, p); });
+      }
+    }
   }
   return m;
 }
@@ -1041,7 +1048,7 @@ registerDoc("case-tables", (el) => {
       }
       const sameShape = !!prev && prev.bus.length === s.case.bus.length && prev.lines.length === s.case.lines.length
         && prev.settings.qlim === s.case.settings.qlim && prev.settings.units === s.case.settings.units
-        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar"].every((k) =>
+        && prev.bus.every((b, i) => ["Type", "Pd", "Qd", "Pg", "Qg", "Gs", "Bs", "Solar", "Bank"].every((k) =>
           (Number(b[k]) === 0) === (Number(s.case!.bus[i]?.[k]) === 0) && (k !== "Type" || b[k] === s.case!.bus[i]?.[k])));
       if (!(writing && sameShape)) build(s.case);
     }
