@@ -1,55 +1,32 @@
-# Notes for the next session (v3.6: roadmap item 4, IEC 60909 short circuit, HALF DONE by Fable 5.2: engine + API pushed, web left)
+# Notes for the next session (v3.6: roadmap item 4, IEC 60909 short circuit, DONE by Fable 5.2; next is item 5)
 
-## IN PROGRESS: roadmap item 4, IEC 60909 short circuit (Fable 5.2, 2026-11-10), on v3.6
-The session ran out before the web part. A FABLE 5.2 session continues here (handoff rule).
-DONE and pushed (27 tests in tests/test_iec60909.py, full suite green):
-- `iec60909.py`: equivalent voltage source at the fault, no load flow, loads / charging / shunts
-  left out, taps at 1. `table(bus, lines, base, kv, case, tmin)` -> every bus: Ik3, ip (kappa by
-  the 20 Hz method c), Ib (mu per machine, eq. 75), Sk, R/X, Ik1, Ik2, IkE2E (kA; `COLUMNS`), plus
-  notes naming the defaults. `fault(..., at, kind)` -> one fault: currents at the fault, the share
-  of its voltage each bus keeps (Va Vb Vc), kA at each end of every branch with `Dir` (1 = From to
-  To, -1, 0), what each source feeds. `check(bus, lines)` -> problems. Sparse LU of the positive,
-  20 Hz and zero sequence matrices (`Net`). case118, all buses: 7 ms (gate was 1 s).
-- Corrections: KG (generators, pf 0.85 fixed), KT (transformers; rating = Rate, else base MVA).
-  Not in: motors, KS, steady-state Ik, thermal current, min-case conductor temperature. Z2 = Z1.
-- Optional data, all unit-free or MVA (so `units: actual` needs no conversion): bus `Sk` (MVA, a
-  grid connection; replaces the machine at that bus), `Sr` (MVA generator rating, default base),
-  `Xd` (x''d on Sr, default 0.2), `K0` (source Z0/Z1, default 1, 0 = not earthed); branch `K0`
-  (Z0/Z1, default 3 line / 1 transformer), `Vector` (YNyn default, YNd, Dyn, Yy ...).
-- API: `POST /api/shortcircuit` {case, level max|min, tmin, kv} -> {table, notes, level, tmin,
-  base}; `POST /api/shortcircuit/fault(?soft=true)` {case, bus, kind, level, tmin, kv} -> the
-  fault dict. Open breakers accepted (`_prep(open_ok=True)`); bad data 422.
-- Validation: closed forms worked by hand (grid + line, one generator, a 400 V network with two
-  transformers in parallel: 34.12 / 21.42 / 6.94 kA), a dense inverse on case14 / 30 / 118, and
-  the detail against the table. NOT checked against IEC TR 60909-4 (paid document, the user must
-  supply it): say so wherever the results are shown.
-LEFT TO DO (plan made, nothing written yet in web/):
-1. app.ts: `State.fault: {bus (row index), kind} | null`; a "fault" section like the day one
-   (`faultAnswer` / `onFault`, one request in flight to /api/shortcircuit/fault?soft=true, key =
-   bus|kind|case incl. kV); `placeFault(i | null)`, `setFaultKind`; clear it on a new case
-   (`results: null`) and in `delBus`; call `wantFault()` next to `wantLive()` in setState. Leave
-   Sk, Sr, Xd, K0 (bus) and K0, Vector (lines) out of `caseSig` so they do not make Run stale.
-   VIEWS faults: add sub `iec` "IEC 60909" (doc `short-circuit`) first; "Quick" -> "Classical"
-   (tools/walkthrough.py line 208 clicks the tab with text "Quick": change it too).
-2. canvas.ts: tool Fault (key F): click a bus = fault there, again = clear. While shown it
-   replaces the load-flow picture: bolt on the bus, bus labels "% of voltage kept" (red < 50 %,
-   amber < 90 %), kA label per branch, red flow dots running along `Dir` (dotPaths needs a
-   "share of the largest" mode without Rate), a chip above the hint (reuse `.cascade-chip`):
-   "Three-phase short circuit at bus 8 · Ik'' 3.95 kA · peak ip 9.20 kA · breaking Ib 3.93 kA ·
-   Sk'' 903 MVA", a kind select (testid fault-kind) and Clear (fault-clear). Hide the cascade
-   chip meanwhile. Works with Live off (no load flow involved). kV default 33 (`SC_KV`).
-3. documents.ts: `apiDoc("short-circuit", ...)` on /api/shortcircuit (inputs: level, tmin, kV;
-   headline, notes, table, bar charts of Ik'' and ip; caption with the method and "not checked
-   against IEC TR 60909-4"). Data tables: sub-tab "Short circuit" (a `busView` over Slack / PV
-   buses and buses with Sk: Sk, Sr, Xd, K0; add = a grid connection, Sk 1000), Branches gain K0
-   and Vector; labels in `unitLabels`.
-4. workspace.css (tokens only): `.fault-bolt`, `.flow-label.fault-label`, the chip's select.
-5. tools/walkthrough.py part 9 (case30: Fault tool on bus 8, chip numbers, SLG, Clear; the IEC
-   tab), AGENTS.md section + layout line for iec60909.py, README, this file. Golden snapshots
-   must not move. Then tell the user: item 4 done, next is item 5 (induction motor starting).
+## DONE: roadmap item 4, IEC 60909 short circuit (Fable 5.2, 2026-11-10), on v3.6, pushed
+Engine (`iec60909.py`), API (`/api/shortcircuit`, `/api/shortcircuit/fault`) and the web part:
+the Fault tool (F) on the diagram (bolt, % of voltage kept per bus, kA per branch, red dots towards
+the fault, chip with Ik'' / ip / Ib / Sk'', fault type select, Clear), Short circuit > IEC 60909
+(every bus, no Run needed), Data tables > Short circuit (grid connections Sk, Sr, Xd, K0) and K0 /
+Vector on Branches. Details: AGENTS.md "Short circuit to IEC 60909".
+- NOT checked against IEC TR 60909-4 (paid document, the user must supply it); the app says so in
+  the Fault tool's hint, the chip's tooltip and the IEC tab's caption. Checked against closed
+  forms worked by hand and a dense inverse (tests/test_iec60909.py, 27 tests).
+- Decisions made without asking (tell the user if they come up): the diagram always shows the
+  largest currents (max, c = 1.10; breakers at 0.1 s); buses without a base kV count as 33 kV; a
+  fault replaces the load-flow picture until Clear (works with Live off); bus labels give the lowest
+  phase's share of the voltage; short-circuit data does not make Run's results stale; the Short
+  circuit view lost its "Run first" mark (the IEC tab needs no Run); "Quick (3-phase)" is now
+  "Classical (3-phase)"; `/api/shortcircuit` gained `?soft=true`.
+- Fixed on the way: Shift and Rate typed into the Branches table were stored as text since v3.3.
+- Example to show: tests/data/case30.m, Fault tool (F), click bus 8: Ik'' 3.86 kA, ip 9.00 kA,
+  Ib 3.84 kA, Sk'' 903 MVA; line-to-earth 2.66 kA; a 1000 MVA grid connection at bus 8 (Data
+  tables > Short circuit): 8.14 kA.
+- 354 tests pass; live_check 60 fps; walkthrough parts 1-9 pass, except the case118 slider gate
+  (113-126 ms here, gate 100): the code before this work measured 133-142 ms in the same container,
+  so it is the container (see v3.3 below), not a regression. Re-check on a quieter machine.
 - Left out on purpose (offer, do not build unasked): a Short circuit group in Properties, max /
   min choice on the diagram, fault impedance Zf, motors, per-generator power factor, breaker
-  rating check (Ib against a breaker kA column).
+  rating check (Ib against a breaker kA column), bad short-circuit cells marked in the Data tables.
+- NEXT: roadmap item 5, induction motor starting (voltage dip). Not marked "-> Fable 5.2": by the
+  handoff rule the user switches back to Opus / Sonnet for it (ask which, it has live UI work).
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -190,14 +167,13 @@ diagram. Run holds them where they settled for N-1 and the P-V curve. Details: A
 - Ideas left out on purpose (offer, do not build unasked): per-element tap range / step / time
   delay columns, phase-shifter angle control (MW flow), generator remote voltage control, a
   controls log page, SVC / STATCOM (continuous Q), taps that also act in the N-1 table.
-- NEXT: roadmap item 4, IEC 60909 short circuit on a sparse LU -> FABLE 5.2 (handoff rule: an Opus
-  session does not start it).
+- (done in v3.6) roadmap item 4, IEC 60909 short circuit on a sparse LU (Fable 5.2).
 
 ## Roadmap after v3.0 (user's picks, 2026-11-09), one version each, roughly in this order
 1. (done in v3.1) Trip + cascade: click a breaker, overloads trip in turn, animated. [core cos]
 2. (done in v3.2) 24 h load + solar timeline scrubber (quasi-static time series). [core cos]
 3. (done in v3.3) Tap changers (ULTC) + switched shunts (controls outer loop). [core cos]
-4. Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY] -> Fable 5.2
+4. (done in v3.6) Short circuit to IEC 60909 on a sparse LU. [core cos, CERN/DESY]
 5. Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
 6. Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY] -> Fable 5.2
 7. Power converters / HVDC links. [CERN/DESY, HVDC firms] -> Fable 5.2 for the AC/DC solve
