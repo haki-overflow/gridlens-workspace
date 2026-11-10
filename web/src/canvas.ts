@@ -773,8 +773,8 @@ registerDoc("canvas", (el) => {
             .attr("d", `M${hx - a},${hy + a}L${hx + a},${hy - a}M${hx + a - 6},${hy - a}H${hx + a}V${hy - a + 6}`);
           const tap = ctl?.taps[k];
           if (values && tap !== null && tap !== undefined) {
-            gText.append("text").attr("class", "angle-label tap-label").attr("x", hx + a + 4).attr("y", hy - a)
-              .attr("dominant-baseline", "central").text(`tap ${tap.toFixed(3)}`);
+            gText.append("text").attr("class", "angle-label tap-label").attr("x", hx).attr("y", hy + a + 12)
+              .attr("text-anchor", "middle").text(`tap ${tap.toFixed(3)}`);
           }
         }
       }

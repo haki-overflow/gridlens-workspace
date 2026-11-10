@@ -23,6 +23,11 @@
    tool puts panels on a bus; at 12:00 the load is lighter and the solar feeds
    in; Play runs the clock and Pause holds it; a Day profile cell changes the
    load of that hour (one undo step); Day off returns to the case as entered.
+7. Tap changers and banks: on case30 branch 27-30 becomes a transformer whose
+   tap changer holds bus 30 at 1.0 pu (Properties): the tap steps down, bus 30
+   comes inside the band and the diagram draws the arrow and the tap; the
+   Capacitor tool puts a switched bank on bus 26, which steps itself in; Undo
+   takes both back; Run holds them where live mode left them.
 
 Needs the workspace running (./run_workspace.sh). Fails on a console error,
 a page that scrolls, or a step that does not happen. CHROME env var
@@ -401,6 +406,54 @@ def day(b, bad):
     ctx.close()
 
 
+def controls(b, bad):
+    ctx = b.new_context(viewport={"width": 1366, "height": 768})
+    pg = ctx.new_page()
+    watch(pg, bad)
+    pg.goto(URL)
+    pg.wait_for_selector(".start-card")
+    pg.set_input_files("input[type=file]", "tests/data/case30.m")
+    pg.wait_for_selector(LIVE, timeout=30000)
+    pg.wait_for_function(INK)
+    volts = lambda i: pg.evaluate("i => [...document.querySelectorAll('.bus-label')]"
+                                  ".map(e => e.textContent).find(t => t.startsWith(i + '  '))", i + 1)
+    v30 = float(volts(29).split()[1])
+    pg.select_option(".pedit select", "branch:37")
+    pg.locator(".prow:has(.pl:text-is('Kind')) select").select_option("trafo")
+    pg.select_option("[data-testid=tap-ctrl]", "30")
+    need(state(pg, "case.lines[37].Ctrl") == 30, "Tap changer: branch 27-30 holds bus 30", bad)
+    pg.wait_for_function("(document.querySelector('[data-testid=tap-now]') || {}).value?.startsWith('0.9')")
+    now = pg.input_value("[data-testid=tap-now]")
+    pg.wait_for_selector(".tap-label")
+    v = float(volts(29).split()[1])
+    need(now.startswith("0.9") and abs(v - 1.0) <= 0.01 and v > v30 and pg.locator(".trafo-sym.ultc").count() == 1,
+         f"Tap changer: tap {now}, bus 30 {v30:.3f} -> {v:.3f} pu, arrow on the diagram", bad)
+
+    pg.keyboard.press("Escape")
+    pg.locator(".canvas-wrap svg").click(position={"x": 5, "y": 300})
+    pg.keyboard.press("c")
+    v26 = float(volts(25).split()[1])
+    pg.locator('[data-hit="bus:25"]').click()
+    pg.keyboard.press("Escape")
+    need(state(pg, "case.bus[25].Bank") == 0.2 and pg.locator('[data-hit="bank:25"]').count() == 1,
+         "Capacitor tool: a switched bank at bus 26 (0.2 pu)", bad)
+    pg.wait_for_function("(document.querySelector('[data-testid=bank-now]') || {}).value?.includes(' of 4')")
+    pg.wait_for_function("[...document.querySelectorAll('.angle-label')].some(e => /^C [1-4]/.test(e.textContent))")
+    inn = pg.input_value("[data-testid=bank-now]")
+    v = float(volts(25).split()[1])
+    need(not inn.startswith("0") and v > v26, f"Bank: {inn}, bus 26 {v26:.3f} -> {v:.3f} pu", bad)
+
+    pg.click("[data-testid=undo]")
+    pg.wait_for_function("document.querySelectorAll('[data-hit^=bank]').length === 0")
+    need(state(pg, "case.bus[25].Bank") in (None, 0), "Undo: the bank is gone", bad)
+    pg.get_by_text("Run", exact=True).first.click()
+    pg.wait_for_selector(SOLVED, timeout=30000)
+    res = pg.evaluate(f"{STATE}.results.res[29]['V (pu)']")
+    need(abs(res - 1.0) <= 0.01, f"Run: the study holds the tap where live mode left it (bus 30 {res:.4f} pu)", bad)
+    need(not scrolls(pg), "Controls: page does not scroll", bad)
+    ctx.close()
+
+
 def main() -> int:
     bad: list[str] = []
     with sync_playwright() as p:
@@ -412,6 +465,7 @@ def main() -> int:
         cascade(b, bad)
         cascade(b, bad, calm=True)
         day(b, bad)
+        controls(b, bad)
         b.close()
     print("problems:", bad or "none")
     return 1 if bad else 0

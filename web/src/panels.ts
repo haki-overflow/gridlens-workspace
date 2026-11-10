@@ -237,7 +237,7 @@ const TAP_STEPS = Math.round((TAP.max - 1) / TAP.step);
 function tapGroup(c: CaseData, i: number, s: State): HTMLElement {
   const l = c.lines[i] ?? {};
   const ctrl = Number(l.Ctrl) || 0;
-  const [g, body] = group("Tap changer (on load)", ctrl !== 0);
+  const [g, body] = group("Tap changer (on load)");
   const hold = labelledSelect([["0", "Off (fixed tap)"], [String(l.From), `Bus ${l.From} (From)`],
     [String(l.To), `Bus ${l.To} (To)`]], String(ctrl), (v) => editLine(cur(c), i, { Ctrl: Number(v) }));
   hold.dataset.testid = "tap-ctrl";
@@ -247,15 +247,16 @@ function tapGroup(c: CaseData, i: number, s: State): HTMLElement {
   vr.dataset.testid = "tap-vref";
   body.append(row("Holds", hold), row("Target V", vr, "pu"));
   if (ctrl && s.live) {
-    const now = liveLine((ctl) => {
-      const a = ctl?.taps[i];
-      if (a === null || a === undefined) return "-";
-      const k = tapStep(a);
-      const end = a <= TAP.min + 1e-9 || a >= TAP.max - 1e-9 ? ", end of range" : "";
-      return `${a.toFixed(4)} (step ${k > 0 ? "+" : ""}${k} of ±${TAP_STEPS}${end})`;
-    });
+    const tap = (ctl: Controls | undefined) => ctl?.taps[i] ?? null;
+    const now = liveLine((ctl) => { const a = tap(ctl); return a === null ? "-" : a.toFixed(4); });
     now.dataset.testid = "tap-now";
-    body.append(row("Tap now", now));
+    const pos = liveLine((ctl) => {
+      const a = tap(ctl);
+      if (a === null) return "-";
+      const k = tapStep(a);
+      return a <= TAP.min + 1e-9 || a >= TAP.max - 1e-9 ? `${k > 0 ? "+" : ""}${k}, at the end` : `${k > 0 ? "+" : ""}${k} of ±${TAP_STEPS}`;
+    });
+    body.append(row("Tap now", now, "ratio"), row("Step", pos));
   }
   return g;
 }
@@ -275,10 +276,10 @@ function bankGroup(c: CaseData, i: number, s: State): HTMLElement {
   else if (size && s.live) {
     const now = liveLine((ctl) => {
       const n = ctl?.steps[i];
-      return n === null || n === undefined ? "-" : `${n} of ${ctl!.of} steps in`;
+      return n === null || n === undefined ? "-" : `${n} of ${ctl!.of}`;
     });
     now.dataset.testid = "bank-now";
-    body.append(row("In now", now));
+    body.append(row("In now", now, "steps"));
   }
   return g;
 }
