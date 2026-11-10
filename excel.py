@@ -19,10 +19,10 @@ from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
 BUS = ["Num", "Name", "Type", "kV", "V", "Va", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
-       "Solar", "Bank", "x", "y"]
+       "Solar", "Bank", "Motor", "Starter", "x", "y"]
 BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"]
 NEED_BUS, NEED_BRANCH = ("Type",), ("From", "To", "R", "X")
-# always in the sheets; the others (Solar, Bank, x, y, Ctrl, Vref, Shift) only when used
+# always in the sheets; the others (Solar, Bank, Motor, Starter, x, y, Ctrl, Vref, Shift) only when used
 BASIC = {"Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
          "From", "To", "R", "X", "B", "Tap", "Rate", "InService", "Kind"}
 SETTINGS = ("Name", "Base MVA", "Units", "Frequency (Hz)")
@@ -44,6 +44,8 @@ HELP = {
     "Bs": ("Shunt susceptance at 1 pu voltage, > 0 capacitor", "pu", "MVAr"),
     "Solar": ("Solar peak (clear noon sky)", "pu", "MW"),
     "Bank": ("Switched capacitor bank, 4 steps, PQ buses only", "pu", "MVAr"),
+    "Motor": ("Induction motor to start (rated output; the load flow ignores it)", "pu", "MW"),
+    "Starter": ("Motor starter: DOL, Star-delta or Autotransformer (65 %)", "", ""),
     "x": ("Diagram position (leave empty: GridLens lays it out)", "", ""),
     "y": ("Diagram position", "", ""),
     "From": ("From bus number (a transformer's tap side)", "", ""),
@@ -132,6 +134,9 @@ def template(case=None):
         c for c in df.columns if c not in cols and c not in BUS + BRANCH]
     wb_bus = _sheet(wb, "Buses", keep(bus, BUS), bus.to_dict("records"), units)
     _choice(wb_bus, wb_bus.cell(1, keep(bus, BUS).index("Type") + 1).column_letter, ["Slack", "PV", "PQ"])
+    if "Starter" in bus:
+        _choice(wb_bus, wb_bus.cell(1, keep(bus, BUS).index("Starter") + 1).column_letter,
+                ["DOL", "Star-delta", "Autotransformer"])
     cols = keep(lines, BRANCH)
     wb_br = _sheet(wb, "Branches", cols, lines.to_dict("records"), units)
     if "Kind" in cols:
