@@ -185,7 +185,8 @@ export const VIEWS: ViewDef[] = [
     subs: [{ id: "n1", label: "If a line fails (N-1)", doc: "contingency" },
       { id: "pv", label: "How much more load? (PV curve)", doc: "pv-analysis" }] },
   { id: "faults", label: "Short circuit", hint: "Fault currents", needsRun: true,
-    subs: [{ id: "quick", label: "Quick (3-phase)", doc: "fault-levels" },
+    subs: [{ id: "iec", label: "IEC 60909", doc: "short-circuit" },
+      { id: "quick", label: "Classical (3-phase)", doc: "fault-levels" },
       { id: "detailed", label: "Detailed (SLG, LL, DLG)", doc: "faults" }] },
   { id: "working", label: "Show working", hint: "The maths, step by step", needsRun: true,
     subs: [{ id: "ybus", label: "Admittance matrix (Ybus)", doc: "ybus" },
@@ -287,6 +288,7 @@ export interface State {
   live: boolean; // live mode: the load flow is solved again after every edit
   paused: boolean; // live mode: the flow dots stand still
   hour: number | null; // the 24 h day: the hour on the diagram (0 to 24); null = the case as entered
+  fault: FaultAt | null; // a short circuit shown on the diagram: the bus (row index) and the fault type
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -303,7 +305,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  live: true, paused: false, hour: null, openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, paused: false, hour: null, fault: null, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });
@@ -345,6 +347,7 @@ export function setState(patch: Partial<State>, history = true): void {
   if ("results" in patch && patch.results === null) {
     void stop(true);
     dropLive();
+    if (!("fault" in patch)) patch = { ...patch, fault: null };   // it belonged to the case that is gone
   }
   if (history && "case" in patch && patch.case !== state.case && state.case) {
     undoStack.push(state.case);
@@ -354,6 +357,7 @@ export function setState(patch: Partial<State>, history = true): void {
   state = { ...state, ...patch };
   for (const fn of listeners) fn(state);
   wantLive();
+  wantFault();
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     try {
@@ -381,7 +385,8 @@ function swapCase(from: CaseData[], to: CaseData[]): void {
   if (state.case) to.push(state.case);
   const sel = state.selection;
   const keep = sel && (sel.kind === "bus" ? sel.index < c.bus.length : sel.index < c.lines.length);
-  setState({ case: c, selection: keep ? sel : null, outage: null }, false);
+  const fault = state.fault && state.fault.bus < c.bus.length ? state.fault : null;
+  setState({ case: c, selection: keep ? sel : null, outage: null, fault }, false);
 }
 
 export function undo(): void {
@@ -395,8 +400,10 @@ export function redo(): void {
 export function caseSig(c: CaseData | null): string | null {
   // bar positions (x, y) only place the diagram; they do not change results.
   // Solar and the day curves only count at an hour of the day (daySig): Run
-  // solves the case as entered
-  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, ...b }) => b), c.lines, c.settings]) : null;
+  // solves the case as entered. The short-circuit data (Sk, Sr, Xd, K0, Vector)
+  // only count for a fault (faultSig): no load flow uses them
+  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, Sk: _k, Sr: _r, Xd: _d, K0: _z, ...b }) => b),
+    c.lines.map(({ K0: _z, Vector: _v, ...l }) => l), c.settings]) : null;
 }
 
 /** What the day summary depends on: the case, its solar and its day curves. */
@@ -662,6 +669,113 @@ export function clock(hour: number): string {
   return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 }
 
+// ---- fault -------------------------------------------------------------
+
+// A short circuit on the diagram (iec60909.py): State.fault names the bus and
+// the fault type, and /api/shortcircuit/fault says what flows where: the
+// currents at the fault, the share of its voltage every bus keeps and the kA
+// in every branch. No load flow is involved, so it works with Live off. Kept
+// out of the state like the live answer: one request in flight, the newest
+// fault wins, dropped when the case is replaced.
+export interface FaultAt { bus: number; kind: string }
+export interface FaultAns {
+  key: string;            // the fault and the case it was worked out for
+  bus: number; kind: string; c: number; kv: number;
+  ik_ka: number; ip_ka: number; ib_ka: number | null; sk_mva: number | null; ie_ka: number;
+  rx: number | null; kappa: number; phases_ka: number[];
+  voltages: Rec[];        // Bus, Va, Vb, Vc: the share of the voltage before the fault
+  branches: Rec[];        // From, To, I from (kA), I to (kA), Dir (1 = From to To, -1, 0)
+  sources: Rec[];         // Bus, Kind, I (kA)
+  notes: string[];
+  problems?: string[];    // bad data: nothing else is filled in
+}
+
+/** Fault types as the API names them, and in words. */
+export const FAULT_KINDS: [string, string][] = [["3-phase", "Three-phase"], ["SLG", "Line-to-earth"],
+  ["LL", "Line-to-line"], ["DLG", "Two-line-to-earth"]];
+export const SC_KV = 33;   // nominal kV of a bus that has none
+export const SC_LEVEL = "max", SC_TMIN = 0.1;   // the diagram shows the largest currents, breakers at 0.1 s
+
+let faultAns: FaultAns | null = null;
+const faultListeners = new Set<(a: FaultAns | null) => void>();
+let faultCase: CaseData | null = null, faultAt: FaultAt | null = null;   // last looked at
+let faultKey: string | null = null;     // asked for, or already answered
+let faultBusy = false, faultAgain = false, faultGen = 0;
+
+export const faultAnswer = () => faultAns;
+
+export function onFault(fn: (a: FaultAns | null) => void): () => void {
+  faultListeners.add(fn);
+  return () => faultListeners.delete(fn);
+}
+
+function setFault(a: FaultAns | null): void {
+  if (a === faultAns) return;
+  faultAns = a;
+  for (const fn of faultListeners) fn(a);
+}
+
+/** What a fault's answer depends on: everything but the bar positions. */
+const faultSig = (c: CaseData) => JSON.stringify([c.bus.map(({ x: _x, y: _y, ...b }) => b), c.lines, c.settings]);
+
+/** Called after every state change: ask again when the fault or the case changed. */
+function wantFault(): void {
+  const f = state.fault, c = state.case;
+  if (!f || !c) {
+    if (faultKey !== null || faultAns) {
+      faultGen += 1;
+      faultCase = faultAt = faultKey = null;
+      setFault(null);
+    }
+    return;
+  }
+  if (c === faultCase && f === faultAt) return;
+  faultCase = c;
+  faultAt = f;
+  const key = `${f.bus}|${f.kind}|${faultSig(c)}`;
+  if (key === faultKey) return;
+  faultKey = key;
+  void faultSolve();
+}
+
+async function faultSolve(): Promise<void> {
+  if (faultBusy) {
+    faultAgain = true;
+    return;
+  }
+  faultBusy = true;
+  try {
+    do {
+      faultAgain = false;
+      const c = state.case, f = state.fault, key = faultKey, gen = faultGen;
+      if (!c || !f || key === null) break;
+      try {
+        const out = await call<Omit<FaultAns, "key">>("POST", "/api/shortcircuit/fault?soft=true",
+          { case: c, bus: f.bus + 1, kind: f.kind, level: SC_LEVEL, tmin: SC_TMIN, kv: SC_KV });
+        if (gen === faultGen && !faultAgain) setFault({ ...out, key });
+      } catch (e) {
+        if (gen !== faultGen) continue;
+        setFault(null);
+        faultKey = null;   // asked again on the next change
+        report(e, "The short circuit");
+      }
+    } while (faultAgain);
+  } finally {
+    faultBusy = false;
+  }
+}
+
+/** Put a short circuit on bus i (row index) of the diagram, or with null take it away. */
+export function placeFault(i: number | null): void {
+  if (i === null) {
+    if (state.fault) setState({ fault: null });
+  } else setState({ fault: { bus: i, kind: state.fault?.kind ?? "3-phase" } });
+}
+
+export function setFaultKind(kind: string): void {
+  if (state.fault && state.fault.kind !== kind) setState({ fault: { ...state.fault, kind } });
+}
+
 export function isStale(s: State = state): boolean {
   return s.results !== null && caseSig(s.case) !== s.solvedSig;
 }
@@ -908,7 +1022,7 @@ export function delBus(c: CaseData, i: number): void {
   const fix = (v: unknown) => (Number(v) > i + 1 ? Number(v) - 1 : Number(v));
   const lines = c.lines.filter((l) => Number(l.From) !== i + 1 && Number(l.To) !== i + 1)
     .map((l) => ({ ...l, From: fix(l.From), To: fix(l.To) }));
-  setState({ case: { ...c, bus: c.bus.filter((_, k) => k !== i), lines }, selection: null, outage: null });
+  setState({ case: { ...c, bus: c.bus.filter((_, k) => k !== i), lines }, selection: null, outage: null, fault: null });
 }
 
 export function editBus(c: CaseData, i: number, patch: Rec, extra: Extra = {}): void {
@@ -981,3 +1095,4 @@ export function newNetwork(): void {
 }
 
 wantLive();   // a project restored from the last session is solved at once
+wantFault();

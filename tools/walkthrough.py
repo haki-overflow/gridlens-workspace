@@ -205,7 +205,7 @@ def textbook(b, bad):
     need(abs(v[1] - (0.98 - 0.06j)) < 1e-4 and abs(v[2] - (1.0 - 0.05j)) < 1e-4,
          f"Textbook: book answer V2 = {v[1]:.4f}, V3 = {v[2]:.4f}", bad)
     pg.locator(".flow-list > *", has_text="Short circuit").first.click()
-    pg.locator(".ws-centre .tabs [role=tab]", has_text="Quick").first.click()
+    pg.locator(".ws-centre .tabs [role=tab]", has_text="Classical").first.click()
     pg.wait_for_selector(".doc.on .minichart, .minichart", timeout=15000)
     head = pg.locator("div[class*=headline]").first.inner_text()
     need("kA" in head, "Textbook: fault levels: " + head, bad)
