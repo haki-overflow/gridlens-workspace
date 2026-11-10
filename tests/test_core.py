@@ -4,7 +4,9 @@ for both presets with default settings and with generator Q limits on. It was
 taken from app._study at 52e819d (before the move-only refactor) and
 regenerated at v2.1 (sparse Newton-Raphson, every value within 1e-13 of the
 old one) and v2.5 (N-1 solves islanding outages: the IEEE 14 7-8 row). Regenerate (only after an approved maths change):
-GOLDEN_WRITE=1 pytest tests/test_core.py"""
+GOLDEN_WRITE=1 pytest tests/test_core.py
+Numbers must match to round-off (SAME: 1e-12 relative): another CPU, such as
+a CI runner, can round the last bit of the same sums differently."""
 import os
 import pickle
 from pathlib import Path
@@ -18,6 +20,7 @@ from gridcore import CASES
 
 GOLDEN_FILE = Path(__file__).parent / "data" / "core_golden.pkl"
 GOLDEN = pickle.loads(GOLDEN_FILE.read_bytes())
+SAME = dict(check_exact=False, rtol=1e-12, atol=1e-12)
 CFG = dict(method="Newton-Raphson", base=100.0, vmin=0.95, vmax=1.10,
            tol=1e-8, taps=False, shunts=False, qlim=False)
 
@@ -41,8 +44,8 @@ def test_run_study_matches_previous_app(name, qlim):
         pytest.skip("snapshot written")
     ref = GOLDEN[(name, qlim)]
     for k in ("res", "flows", "cmp", "n1"):   # later versions may add columns, never change old ones
-        assert_frame_equal(out[k][list(ref[k].columns)], ref[k], check_exact=True)
-    assert_frame_equal(out["pv"][0], ref["pv"][0], check_exact=True)
+        assert_frame_equal(out[k][list(ref[k].columns)], ref[k], **SAME)
+    assert_frame_equal(out["pv"][0], ref["pv"][0], **SAME)
     assert out["pv"][1] == ref["pv"][1]
     assert out["ok"] == ref["ok"]
     assert out["its"] == ref["its"]

@@ -14,6 +14,7 @@ Slack (Status ISLANDED, new columns Lost load (MW) and Buses cut off): on IEEE
 Regenerate (only after an approved maths change): GOLDEN_WRITE=1 pytest tests/test_golden_api.py
 """
 import json
+import re
 import os
 from pathlib import Path
 
@@ -64,6 +65,11 @@ def _snapshot():
 ROUND_OFF = 1e-12   # relative
 
 
+def _signless(text):
+    """Printed zeros without their sign (-0.0000 -> " 0.0000", same width)."""
+    return re.sub(r"-(0\.0+)(?![0-9])", r" \1", text)
+
+
 def _contains(old, new, path="$"):
     """Every key/value of old is in new with the same value (new may add keys)."""
     if isinstance(old, dict):
@@ -81,6 +87,9 @@ def _contains(old, new, path="$"):
         # larger than ROUND_OFF is a real change
         assert old == new or abs(old - new) <= ROUND_OFF * max(1.0, abs(old)), \
             f"{path}: {old!r} != {new!r}"
+    elif isinstance(old, str) and isinstance(new, str):
+        # a value of about 1e-17 prints as -0.0000 on one CPU and 0.0000 on another
+        assert _signless(old) == _signless(new), f"{path}: {old!r} != {new!r}"
     else:
         assert old == new, f"{path}: {old!r} != {new!r}"
 
