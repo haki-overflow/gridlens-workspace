@@ -462,7 +462,7 @@ def controls(b, bad):
     need(state(pg, "case.bus[25].Bank") in (None, 0), "Undo: the bank is gone", bad)
     pg.get_by_text("Run", exact=True).first.click()
     pg.wait_for_selector(SOLVED, timeout=30000)
-    res = pg.evaluate(f"{STATE}.results.res[29]['V (pu)']")
+    res = state(pg, "results.res[29]['V (pu)']")   # read once saved (150 ms after the answer)
     need(abs(res - 1.0) <= 0.01, f"Run: the study holds the tap where live mode left it (bus 30 {res:.4f} pu)", bad)
     need(not scrolls(pg), "Controls: page does not scroll", bad)
     ctx.close()
