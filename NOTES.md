@@ -1,4 +1,38 @@
-# Notes for the next session (v3.6: roadmap item 7, HVDC links, DONE by Fable 5.2; next is item 8, cables + UPS, not marked for Fable -> Opus 5.5 / Sonnet 5.5)
+# Notes for the next session (v3.6: roadmap item 8, cables + UPS / reliability, DONE by Opus 5.5; the roadmap list is finished. Next: ask the user; open Opus item: Windows installer)
+
+## DONE: roadmap item 8, cables + UPS / backup supply (reliability) (Opus 5.5, 2026-11-10), on v3.6, pushed
+Engines `cables.py` (library of typical XLPE cables -> R, X, B, Rate) and `reliability.py` (every branch
+outage with the cascade after it -> per bus failures / hours a year / energy not supplied, before and
+after a UPS), `/api/cables`, `/api/cable`, `/api/reliability`, and the web part: Cable tool (E),
+cables drawn in purple, Cable / Reliability groups in a branch's Properties, Backup supply (UPS) group
+on a bus, a battery on the diagram ("on UPS" while the bus is dark), Power quality > Reliability of
+supply, Data tables > Backup supply and four Branches columns, Excel columns. Details: AGENTS.md
+"Cables and reliability of supply".
+- The roadmap words "cables + UPS / backup supply (reliability)" were open; read as: cables as their
+  own element with typical data, plus a reliability-of-supply study where a UPS counts. Tell the user
+  this reading; they may have meant something else (e.g. a UPS in the load flow).
+- Decisions made without asking (tell the user if they come up): first-order branch outages only,
+  with the overload relays acting after each (the cascade); default failure rates / repair times by
+  kind (line 0.5 / yr 8 h, cable 0.1 / yr 72 h, transformer 0.02 / yr 240 h) and the cable library
+  are round numbers from memory, NOT checked against a standard or a maker's data sheet (the app says
+  so); repair time exponential, so a UPS of T h lets through exp(-T/r) of the outages; ENS at the peak
+  load as entered; a branch already above its rating in the case as given is re-rated at that loading
+  (else every outage trips it: case30's 6-8 at 109 % still trips on many outages and bus 8 dominates,
+  the summary names it); DC links do not fail; Cable / Km are labels (R, X, B, Rate count); a new cable
+  is 2 km of the type rated for the From bus's kV; reliability lives under Power quality (EN 50160
+  counts interruptions as power quality), no eighth view; tool key E.
+- Example to show: tests/data/case30.m, Power quality > Reliability of supply: 2149 MWh/yr, bus 8 out
+  longest (64 h/yr); bus 26 (radial behind 25-26) gets a UPS of 24 h in its Properties: its hours drop
+  from 4 to 0.0; open the breaker of 25-26 on the diagram: bus 26 dark, "on UPS (24 h)". Cable tool from
+  bus 2 to bus 30: 132 kV 1-core 1000 mm2, 2 km.
+- 422 tests pass; live_check 60 fps; walkthrough parts 1-13 pass, except the case118 slider gate
+  again (122 ms, gate 100): the container, as in the four packages before.
+- Left out on purpose (offer, do not build unasked): second-order outages, generator outages, load
+  transfer / restoration switching, a yearly load profile instead of the peak, customers per bus
+  (SAIFI / SAIDI), UPS kVA rating, cable derating (soil, grouping), failure rates per km.
+- NEXT: every roadmap item (1-8) is done. Open: Windows installer packaging (Opus item); the
+  "left out on purpose" lists of each item; the workbook update (below). Ask the user what is next.
+
 
 ## DONE: roadmap item 7, power converters / HVDC links (Fable 5.2, 2026-11-10), on v3.6, pushed
 Engine `dclink.py` (LCC converter equations, VSC, the AC/DC load flow), hooked into
@@ -23,9 +57,7 @@ under Solve > Results. Details: AGENTS.md "HVDC links".
 - Left out on purpose (offer, do not build unasked): station filters / capacitor banks, the link's
   harmonics, VSC voltage control, discrete converter taps, mode shift, link outages in N-1, DC
   kV / kA, multi-terminal DC.
-- NEXT: roadmap item 8, cables + UPS / backup supply (reliability). NOT marked for Fable: by the
-  handoff rule this Fable session stops here; the user switches to Opus 5.5 (or Sonnet 5.5),
-  /clear, "continue from NOTES.md".
+- (done) roadmap item 8, cables + UPS / reliability (Opus 5.5).
 
 
 ## DONE: roadmap item 6, harmonics / power quality (Fable 5.2, 2026-11-10), on v3.6, pushed
@@ -261,7 +293,7 @@ diagram. Run holds them where they settled for N-1 and the P-V curve. Details: A
 5. (done in v3.6) Induction motor starting (voltage dip). [core cos, CERN/DESY cryo compressors]
 6. (done in v3.6) Harmonics / power quality (harmonic load flow from converter loads). [CERN/DESY]
 7. (done in v3.6) Power converters / HVDC links. [CERN/DESY, HVDC firms]
-8. Cables + UPS / backup supply (reliability). [CERN/DESY]
+8. (done in v3.6) Cables + UPS / backup supply (reliability). [CERN/DESY]
 Alongside, early: CI on GitHub Actions with a test badge, and a validation report (GridLens vs
 MATPOWER / pandapower error tables). File formats: Excel input template first (user: "for now
 excel"); PSS/E RAW / CIM later only if asked.
