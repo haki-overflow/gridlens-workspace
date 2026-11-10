@@ -1,6 +1,6 @@
 // Documents: registry, study views, textbook wizard.
 // Sections follow the order of the files this one replaced; search for '// ----'.
-import { DEFAULT_SETTINGS, NEW_BUS, NEW_LINE, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
+import { DEFAULT_SETTINGS, NEW_BUS, NEW_LINE, SC_KV, TEACH_MAX, addBus, addLine, clock, delBus, delLine, editBus, editDay, editLine, get, getState, isStale, log, navigate, post, report, setState, spareXY, subscribe, type CaseData, type Day, type Rec, type State, type Study } from "./app";
 import { barChart, phasorDiagram, stackedPlot } from "./charts";
 import { type DocDef } from "./shell";
 import { NEED_RUN, cards, cols2, csv, download, field, fmt, h, headline, matrix, notice, numIn, section, selectIn, subtabs, table, title, zip } from "./ui";
@@ -17,7 +17,8 @@ export const DOC_TITLES: Record<string, string> = {
   "solver-check": "Do the 3 methods agree?",
   contingency: "If a line fails (N-1)",
   "pv-analysis": "How much more load? (PV curve)",
-  "fault-levels": "Quick short circuit (3-phase)",
+  "short-circuit": "Short circuit (IEC 60909)",
+  "fault-levels": "Classical short circuit (3-phase)",
   faults: "Detailed short circuit (SLG, LL, DLG)",
   ybus: "Admittance matrix (Ybus)",
   iterations: "Iterations",
@@ -306,8 +307,89 @@ resultsDoc("pv-analysis", "How much more load? (PV curve)", "Loads and generatio
     c2!.append(table(weak, { digits: { "|V| at nose (pu)": 4 } }));
   });
 
+// ------------------------------------------------- short circuit, IEC 60909
+// The currents at every bus from /api/shortcircuit (iec60909.py). No load
+// flow is behind it, so it needs no Run: it follows the case as it stands,
+// a moment after the last edit, while it is the document on screen.
+const SC_COLS = ["Bus", "Un (kV)", "Ik3 (kA)", "ip (kA)", "Ib (kA)", "Sk (MVA)", "R/X", "Ik1 (kA)", "Ik2 (kA)", "IkE2E (kA)"];
+const SC_NAMES = { "Ik3 (kA)": "Ik'' 3-phase (kA)", "ip (kA)": "Peak ip (kA)", "Ib (kA)": "Breaking Ib (kA)",
+  "Sk (MVA)": "Sk'' (MVA)", "Ik1 (kA)": "Ik'' line-earth (kA)", "Ik2 (kA)": "Ik'' line-line (kA)",
+  "IkE2E (kA)": "Earth current, 2 lines-earth (kA)" };
+
+registerDoc("short-circuit", (el) => {
+  title(el, "Short circuit (IEC 60909)", "The short-circuit currents at every bus, by the equivalent voltage source "
+    + "at the fault. No load flow is needed: it follows the case as you edit it.");
+  const row = h("div", "inputs");
+  const body = h("div");
+  body.dataset.testid = "sc-body";
+  el.append(row, body);
+  const level = selectIn(["max", "min"], "max"), tmin = numIn(0.1, "0.01"), kv = numIn(SC_KV);
+  row.append(field("Currents", level), field("Breaker delay tmin (s)", tmin), field("Nominal kV (buses without one)", kv));
+  let seen: CaseData | null = null, timer = 0, token = 0;
+  const refresh = async () => {
+    const c = getState().case;
+    const my = ++token;
+    if (!c) return;
+    try {
+      const d = await post<Rec>("/api/shortcircuit?soft=true",
+        { case: caseBody(c), level: level.value, tmin: Number(tmin.value), kv: Number(kv.value) });
+      if (my !== token) return;   // a newer request superseded this one
+      body.replaceChildren();
+      for (const note of (d.notes as string[] | undefined) ?? []) body.append(h("div", "msg warn", note));
+      if (d.problems) {
+        body.prepend(...(d.problems as string[]).map((p) => h("div", "msg error", p)));
+        return;
+      }
+      const t = d.table as Rec[];
+      const top = [...t].sort((a, b) => n(b["Ik3 (kA)"]) - n(a["Ik3 (kA)"]))[0];
+      const cf = d.level === "max" ? "largest currents, c = 1.10 above 1 kV" : "smallest currents, c = 1.00 above 1 kV";
+      if (top) {
+        body.prepend(headline(`Highest fault level: bus ${top.Bus}, Ik'' ${fmt(top["Ik3 (kA)"], 2)} kA, peak ip `
+          + `${fmt(top["ip (kA)"], 2)} kA, Sk'' ${fmt(top["Sk (MVA)"], 0)} MVA (${cf})`));
+      }
+      const [left, right] = cols2(body);
+      left.append(table(t, { cols: SC_COLS, rename: SC_NAMES, digits: { "Un (kV)": 1, "Ik3 (kA)": 2, "ip (kA)": 2,
+        "Ib (kA)": 2, "Sk (MVA)": 0, "R/X": 3, "Ik1 (kA)": 2, "Ik2 (kA)": 2, "IkE2E (kA)": 2 } }));
+      const names = t.map((x) => String(x.Bus)), hi = Math.max(...t.map((x) => n(x["Ik3 (kA)"])));
+      right.append(barChart(names, t.map((x) => n(x["Ik3 (kA)"])), {
+        title: "Initial short-circuit current Ik'' per bus (three-phase)", yLabel: "kA", digits: 2, from: 0,
+        tone: (v) => (v === hi ? "warn" : "") }),
+      barChart(names, t.map((x) => n(x["ip (kA)"])), {
+        title: "Peak current ip per bus (three-phase)", yLabel: "kA", digits: 2, from: 0 }));
+      body.append(h("p", "cap", "Method: IEC 60909-0. Every generator and grid connection is shorted behind its own "
+        + "impedance, loads, line charging and shunts are left out, transformers sit on their rated ratio, and one source "
+        + "c Un / √3 at the faulted bus drives the network. Peak ip by the 20 Hz equivalent frequency (method c); "
+        + `breaking current Ib at tmin = ${fmt(d.tmin, 2)} s; corrections KG (generators) and KT (transformers). Not `
+        + "included: motors, power-station units (KS), the steady-state current Ik. The numbers match closed forms worked "
+        + "by hand; they have not been checked against the examples of IEC TR 60909-4."),
+      h("p", "cap", "Short-circuit data (grid connections, generator ratings and x''d, zero-sequence ratios, vector "
+        + "groups) is under Network > Data tables > Short circuit and Branches. To see one fault on the diagram, pick "
+        + "the Fault tool (F) there and click a bus."));
+    } catch (e) {
+      report(e, "Short circuit");
+    }
+  };
+  const ask = (wait: number) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => void refresh(), wait);
+  };
+  for (const i of [level, tmin, kv]) i.addEventListener("change", () => ask(0));
+  const draw = (s: State) => {
+    if (s.activeDoc !== "short-circuit" || s.case === seen) return;
+    const first = seen === null;
+    seen = s.case;
+    if (!s.case) {
+      token += 1;
+      body.replaceChildren();
+      notice(body, "No case loaded.");
+    } else ask(first ? 0 : 300);
+  };
+  subscribe(draw);
+  draw(getState());
+});
+
 // -------------------------------------------------------------- fault levels
-apiDoc("fault-levels", "Quick short circuit (3-phase)", "Three-phase fault current at every bus from the Zbus.",
+apiDoc("fault-levels", "Classical short circuit (3-phase)", "Three-phase fault current at every bus from the Zbus.",
   (row, refresh) => {
     const xd = numIn(0.2), zf = numIn(0), kv = numIn(33);
     row.append(field("Generator Xd'' (pu)", xd), field("Fault Zf (pu)", zf),
@@ -773,13 +855,14 @@ function rowEditor(rows: Rec[], cols: string[], onChange: () => void, o: RowEdit
 const BUS_TYPES = ["Slack", "PV", "PQ"];
 const LINE_KINDS = ["line", "trafo"];
 const IN_SERVICE = ["yes", "no"];
-const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"];
+const LINE_COLS = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind", "K0", "Vector"];
 const busCols = (c: CaseData) => ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg",
   ...(c.settings.qlim ? ["Qmin", "Qmax"] : []), "Gs", "Bs", "Bank"];
 const GEN_COLS = ["Bus", "Type", "V", "Pg", "Qg", "Qmin", "Qmax"];
 const LOAD_COLS = ["Bus", "Pd", "Qd"];
 const SHUNT_COLS = ["Bus", "Gs", "Bs"];
 const SOLAR_COLS = ["Bus", "Solar"];
+const SC_BUS_COLS = ["Bus", "Type", "Sk", "Sr", "Xd", "K0"];   // short-circuit data of the sources (iec60909.py)
 const DAY_COLS = ["Hour", "Load %", "Sun %"];
 
 /** Column headers with the units of the case (per unit or actual). */
@@ -793,6 +876,7 @@ function unitLabels(c: CaseData): Record<string, string> {
     B: `B (${act ? "µS" : "pu"})`, Tap: "Tap", Shift: "Shift (°)", Rate: "Rate (MVA)",
     InService: "In service", Kind: "Kind", Solar: `Solar peak (${p})`,
     Ctrl: "Tap holds bus", Vref: "Target V (pu)", Bank: `Switched bank (${act ? "MVAr" : "pu"})`,
+    Sk: "Grid Sk'' (MVA)", Sr: "Rating Sr (MVA)", Xd: "x''d (pu on Sr)", K0: "Z0 / Z1", Vector: "Vector group",
   };
 }
 
@@ -851,9 +935,9 @@ function cellMarks(problems: string[], c: CaseData): Map<string, string> {
 registerDoc("case-tables", (el) => {
   const head = h("div");
   const probs = h("div", "tbl-probs");
-  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, dayBox] = subtabs(el, ["Buses", "Branches", "Generators",
-    "Loads", "Shunts", "Solar", "Day profile"], "tables") as [HTMLElement, HTMLElement, HTMLElement, HTMLElement,
-    HTMLElement, HTMLElement, HTMLElement];
+  const [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, scBox, dayBox] = subtabs(el, ["Buses", "Branches", "Generators",
+    "Loads", "Shunts", "Solar", "Short circuit", "Day profile"], "tables") as [HTMLElement, HTMLElement, HTMLElement,
+    HTMLElement, HTMLElement, HTMLElement, HTMLElement, HTMLElement];
   // the default day (GET /api/day): what a case without curves of its own follows
   let dayDefault: Required<Day> | null = null;
   get<Required<Day>>("/api/day").then((d) => {
@@ -925,7 +1009,7 @@ registerDoc("case-tables", (el) => {
     const at = c.bus.map((b, i) => [b, i] as const).filter(([b]) => has(b)).map(([, i]) => i);
     const rows = at.map((i) => ({ ...c.bus[i]!, Bus: i + 1 }));
     const ed = rowEditor(rows, cols, () => {}, {
-      addable: true, name: kind, readonly: ["Bus"], labels, select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : {},
+      addable: true, name: kind, readonly: kind === "grid" ? ["Bus", "Type"] : ["Bus"], labels, select: kind === "gen" ? { Type: ["Slack", "PV", "PQ"] } : {},
       numeric: cols.filter((x) => x !== "Type"),
       cell: (r, col, v) => act(() => editBus(cur(), at[r]!, { [col]: v }), true),
       onDelete: (r) => act(() => editBus(cur(), at[r]!, clear(cur().bus[at[r]!]!))),
@@ -934,7 +1018,8 @@ registerDoc("case-tables", (el) => {
     for (const inp of ed.querySelectorAll<HTMLElement>("[data-r]")) inp.dataset.r = String(at[Number(inp.dataset.r)]);
     const pick = h("select", "tb-select");
     const free = c.bus.map((b, i) => [b, i] as const).filter(([b]) => !has(b));
-    pick.append(new Option(`Add ${kind === "gen" ? "a generator" : kind === "solar" ? "solar" : `a ${kind}`} at bus...`, ""),
+    pick.append(new Option(`Add ${kind === "gen" ? "a generator" : kind === "solar" ? "solar"
+      : kind === "grid" ? "a grid connection" : `a ${kind}`} at bus...`, ""),
       ...free.map(([b, i]) => new Option(`Bus ${i + 1}${b.Name ? ` (${String(b.Name)})` : ""}`, String(i))));
     pick.addEventListener("change", () => {
       const i = Number(pick.value);
@@ -943,7 +1028,8 @@ registerDoc("case-tables", (el) => {
     ed.querySelector(":scope > .btn")?.remove();   // "+ Add row": the bus picker below adds one
     const row = h("div", "tbl-add");
     row.append(pick);
-    box.replaceChildren(rows.length ? ed : h("p", "cap", `No ${kind === "gen" ? "generators" : kind === "solar" ? "solar" : kind + "s"} yet.`), row);
+    box.replaceChildren(rows.length ? ed : h("p", "cap", `No ${kind === "gen" ? "generators" : kind === "solar" ? "solar"
+      : kind === "grid" ? "generators or grid connections" : kind + "s"} yet.`), row);
   };
 
   /** Day profile: 24 rows, the share of the entered load and of the solar
@@ -998,7 +1084,7 @@ registerDoc("case-tables", (el) => {
       || Number(l.InService) !== 0 ? "yes" : "no" }));
     lineBox.replaceChildren(rowEditor(lines, LINE_COLS, () => {}, {
       index: true, addable: true, name: "line", labels: L, select: { Kind: LINE_KINDS, InService: IN_SERVICE },
-      numeric: LINE_COLS.slice(0, 8),
+      numeric: LINE_COLS.filter((x) => !["InService", "Kind", "Vector"].includes(x)),
       cell: (i, col, v) => act(() => editLine(cur(), i, { [col]: col === "InService" ? (v === "no" ? 0 : 1) : v }), true),
       onAdd: () => act(() => addLine(cur())),
       onDelete: (i) => act(() => delLine(cur(), i)),
@@ -1013,6 +1099,15 @@ registerDoc("case-tables", (el) => {
       { Bs: 0, Gs: 0 }, () => ({ Gs: 0, Bs: 0 }), L);
     busView(solarBox, c, "solar", SOLAR_COLS, (b) => n(b.Solar) > 0,
       { Solar: act_ ? 0.2 * c.settings.base : 0.2 }, () => ({ Solar: 0 }), L);
+    // short circuit: what feeds a fault. A generator row is every Slack / PV bus; a grid
+    // connection (Sk) can sit on any bus and replaces the machine there
+    busView(scBox, c, "grid", SC_BUS_COLS, (b) => b.Type !== "PQ" || n(b.Sk) > 0,
+      { Sk: 1000 }, () => ({ Sk: null, Sr: null, Xd: null, K0: null }), L);
+    scBox.prepend(h("p", "cap", "What feeds a short circuit (IEC 60909). A generator: its rating Sr (empty = the base "
+      + "MVA) and x''d on that rating (empty = 0.2). A grid connection: its fault power Sk'' in MVA, on any bus; it "
+      + "replaces the generator there. Z0 / Z1: the source's zero-sequence impedance over its positive one (empty = 1, "
+      + "0 = neutral not earthed). Branches have Z0 / Z1 (empty = 3 for a line, 1 for a transformer) and a "
+      + "transformer's vector group (YNyn, YNd, Dyn, Yy; empty = YNyn). None of this changes the load flow."));
     buildDay(c);
     applyMarks();
     if (at) el.querySelector<HTMLElement>(`[data-t="${at[0]}"][data-r="${at[1]}"][data-c="${at[2]}"]`)?.focus();
@@ -1042,7 +1137,7 @@ registerDoc("case-tables", (el) => {
       const prev = shown;
       shown = s.case;
       if (!s.case) {
-        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, dayBox]) b.replaceChildren();
+        for (const b of [busBox, lineBox, genBox, loadBox, shuntBox, solarBox, scBox, dayBox]) b.replaceChildren();
         notice(probs, "No case loaded.");
         return;
       }

@@ -184,7 +184,7 @@ export const VIEWS: ViewDef[] = [
   { id: "safety", label: "Safety check", hint: "Is the grid within limits?", needsRun: true,
     subs: [{ id: "n1", label: "If a line fails (N-1)", doc: "contingency" },
       { id: "pv", label: "How much more load? (PV curve)", doc: "pv-analysis" }] },
-  { id: "faults", label: "Short circuit", hint: "Fault currents", needsRun: true,
+  { id: "faults", label: "Short circuit", hint: "Fault currents (IEC 60909)", needsRun: false,
     subs: [{ id: "iec", label: "IEC 60909", doc: "short-circuit" },
       { id: "quick", label: "Classical (3-phase)", doc: "fault-levels" },
       { id: "detailed", label: "Detailed (SLG, LL, DLG)", doc: "faults" }] },
