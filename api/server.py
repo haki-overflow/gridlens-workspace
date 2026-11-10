@@ -580,15 +580,20 @@ def _short(body):
 
 
 @app.post("/api/shortcircuit")
-def shortcircuit(body: ShortIn):
+def shortcircuit(body: ShortIn, soft: bool = False):
     """IEC 60909 short-circuit currents at every bus (iec60909.py): Ik'' for a
     three-phase, line-to-earth, line-to-line and two-line-to-earth fault, the
     peak ip, the breaking current Ib at tmin and the fault power Sk''. The
     equivalent voltage source at the fault: no load flow, loads left out.
-    notes name the defaults that were used."""
-    b, l, notes, kv = _short(body)
-    tbl, more = _guard(lambda: iec60909.table(b, l, body.case.settings.base, kv, body.level,
-                                              body.tmin), "Short circuit")
+    notes name the defaults that were used. ?soft=true as /api/loadflow."""
+    try:
+        b, l, notes, kv = _short(body)
+        tbl, more = _guard(lambda: iec60909.table(b, l, body.case.settings.base, kv, body.level,
+                                                  body.tmin), "Short circuit")
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
     return JSONResponse({"table": to_json(tbl), "notes": notes + more, "level": body.level,
                          "tmin": body.tmin, "base": body.case.settings.base})
 

@@ -372,6 +372,8 @@ def test_api_refuses_bad_short_circuit_data():
     c = imported("case14")
     c["bus"][0]["Sk"] = -5
     assert client.post("/api/shortcircuit", json={"case": c}).status_code == 422
+    soft = client.post("/api/shortcircuit?soft=true", json={"case": c})
+    assert soft.status_code == 200 and soft.json()["problems"] and "table" not in soft.json()
     c["bus"][0]["Sk"] = 5000
     for body in ({"bus": 99}, {"kind": "arc"}, {"level": "typical"}, {"tmin": 0}):
         r = client.post("/api/shortcircuit/fault", json={"case": c, **body})
