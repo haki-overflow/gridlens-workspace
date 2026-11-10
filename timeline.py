@@ -84,6 +84,20 @@ def state(bus, lines, base, method="Newton-Raphson", tol=1e-8, qlim=False, init=
     return last["res"], last["flows"], last["loading"], last["dead"], len(steps) - 1, True
 
 
+def slack_mw(bus, res, dead=(), base=100.0):
+    """What the Slack buses still supplied generate (MW): their injection
+    plus their own load. bus: the table of that moment (at_hour)."""
+    on = (bus["Type"] == "Slack").to_numpy().copy()
+    on[np.asarray(dead, int)] = False
+    return float((res["P_inj"].to_numpy(float) + bus["Pd"].to_numpy(float))[on].sum() * base)
+
+
+def totals(bus, hour, load=LOAD, sun=SUN, base=100.0):
+    """(load_mw, solar_mw) at that hour: the demand and the solar produced."""
+    return (float(bus["Pd"].to_numpy(float).sum() * share(load, hour) * base),
+            float(solar(bus).sum() * share(sun, hour) * base))
+
+
 COLUMNS = ("hour", "load_mw", "solar_mw", "slack_mw", "loss_mw", "vmin", "vmax", "max_loading",
            "over", "low", "high", "dead", "lost_mw", "trips", "ok")
 
@@ -96,14 +110,12 @@ def day(bus, lines, base=100.0, vmin=0.95, vmax=1.10, load=LOAD, sun=SUN, step=S
     100 %), low / high (buses outside the limits), dead (buses without
     supply), lost_mw (their load), trips (relay trips, with a breaker open),
     ok (the load flow converged). solver: state's keyword arguments."""
-    slack = (bus["Type"] == "Slack").to_numpy()
-    pd0, peak = bus["Pd"].to_numpy(float), solar(bus)
     rows = []
     for hour in np.arange(0, HOURS + step / 2, step):
         b = at_hour(bus, hour, load, sun)
         row = dict.fromkeys(COLUMNS, np.nan)
-        row.update(hour=float(hour), load_mw=pd0.sum() * share(load, hour) * base,
-                   solar_mw=peak.sum() * share(sun, hour) * base, ok=False)
+        load_mw, solar_mw = totals(bus, hour, load, sun, base)
+        row.update(hour=float(hour), load_mw=load_mw, solar_mw=solar_mw, ok=False)
         try:
             res, flows, pct, dead, trips, ok = state(b, lines, base, **solver)
         except (ArithmeticError, ValueError, np.linalg.LinAlgError, RuntimeError):
@@ -115,7 +127,7 @@ def day(bus, lines, base=100.0, vmin=0.95, vmax=1.10, load=LOAD, sun=SUN, step=S
             net = b["Pd"].to_numpy(float)
             row.update(
                 ok=True, trips=trips, dead=len(dead), lost_mw=float(net[~on].sum() * base),
-                slack_mw=float((res["P_inj"].to_numpy(float) + net)[slack & on].sum() * base),
+                slack_mw=slack_mw(b, res, dead, base),
                 loss_mw=float(flows["Loss_P"].sum() * base),
                 vmin=float(v.min()) if len(v) else np.nan, vmax=float(v.max()) if len(v) else np.nan,
                 max_loading=float(np.nanmax(pct)) if np.isfinite(pct).any() else np.nan,

@@ -25,6 +25,7 @@ import gridcore
 import figures
 import formats
 import jobs
+import timeline
 import topics
 import working as W
 from gridcore import CASES
@@ -62,6 +63,11 @@ class Case(BaseModel):
     lines: list[dict[str, Any]]
     settings: Settings = Field(default_factory=Settings)
     name: Optional[str] = Field(None, description="Case name (a label only).")
+    day: Optional[dict[str, Any]] = Field(None, description='The 24 h day: {"load": [24 shares '
+                                          'of the entered load], "sun": [24 shares of the solar '
+                                          'peak]}, hourly from 00:00; a missing curve is the '
+                                          "default (GET /api/day). Only used with ?hour= and by "
+                                          "/api/timeline.")
 
 
 class FaultIn(BaseModel):
@@ -183,16 +189,43 @@ def _prep(case, open_ok=False):
     return b, l, notes
 
 
-def _loadflow(case):
+def _day(case):
+    """The case's day curves (load, sun); a bad profile is a 422."""
+    try:
+        return timeline.profile(case.day)
+    except ValueError as e:
+        raise Problems([str(e)]) from None
+
+
+def _at_hour(case, b, hour):
+    """The bus table at that hour of the case's day (hour None: as entered)."""
+    if hour is None:
+        return b
+    if not 0 <= hour <= timeline.HOURS:
+        raise Problems(["hour must be from 0 to 24."])
+    return timeline.at_hour(b, hour, *_day(case))
+
+
+def _moment(case, b, b_at, hour, res, dead=()):
+    """The day readout of one answer: what the bar under the diagram says."""
+    base = case.settings.base
+    load_mw, solar_mw = timeline.totals(b, hour, *_day(case), base)
+    return {"hour": hour, "load_mw": load_mw, "solar_mw": solar_mw,
+            "slack_mw": timeline.slack_mw(b_at, res, dead, base)}
+
+
+def _loadflow(case, hour=None):
     """Main load flow as run_study does it (Q limits when on): b, l, res,
-    flows, ok, hist, b_lf (bus types after Q-limit switching), qlog."""
-    b, l, _ = _prep(case)
+    flows, ok, hist, b_lf (bus types after Q-limit switching), qlog. hour:
+    solved at that hour of the case's day (b stays the table as entered)."""
+    b0, l, _ = _prep(case)
+    b = _at_hour(case, b0, hour)
     s = case.settings
 
     def run():
         res, flows, ok, hist, b_lf, qlog, *_ = gridcore.loadflow(
             b, l, s.method, s.tol, s.qlim, s.init, s.fallback)
-        return b, l, res, flows, ok, hist, b_lf, qlog
+        return b0, l, res, flows, ok, hist, b_lf, qlog
     return _guard(run, "Load flow")
 
 
@@ -261,31 +294,37 @@ def study(case: Case):
 
 
 @app.post("/api/loadflow")
-def loadflow(case: Case, soft: bool = False):
+def loadflow(case: Case, soft: bool = False, hour: Optional[float] = None):
     """Live mode: the main load flow alone (the fallback chain and Q limits
     as in /api/study, same res and flows), without the method check, N-1 or
     the P-V curve, so it can run again after every edit. loading is the %
     of Rate per branch, in flows order (null where a branch has no Rate).
     With ?soft=true bad data is answered 200 {"problems", "notes"} instead of
     422: the diagram asks after every edit of a drawing in progress, and a
-    browser logs every 4xx as an error."""
+    browser logs every 4xx as an error.
+    ?hour= (0 to 24): the load flow at that hour of the case's day
+    (timeline.py: loads scaled, solar fed in); the answer then has day
+    {hour, load_mw, solar_mw, slack_mw}. Without it the case as entered."""
     try:
-        b, l, res, flows, ok, hist, _, _ = _loadflow(case)
+        b, l, res, flows, ok, hist, _, _ = _loadflow(case, hour)
     except Problems as e:
         if not soft:
             raise
         return {"problems": e.problems, "notes": e.notes}
     base = case.settings.base
-    # a ready JSONResponse: FastAPI's own encoder would walk every number again
-    return JSONResponse({
+    out = {
         "res": to_json(res), "flows": to_json(flows), "ok": bool(ok),
         "iterations": len(hist) - 1, "base": base,
         "loss_mw": float(flows["Loss_P"].sum() * base),
-        "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())})
+        "loading": to_json(gridcore.line_loading(flows, l, base)["Loading (%)"].to_numpy())}
+    if hour is not None:
+        out["day"] = _moment(case, b, _at_hour(case, b, hour), hour, res)
+    # a ready JSONResponse: FastAPI's own encoder would walk every number again
+    return JSONResponse(out)
 
 
 @app.post("/api/cascade")
-def cascade(case: Case, soft: bool = False):
+def cascade(case: Case, soft: bool = False, hour: Optional[float] = None):
     """Trip + cascade (cascade.py): the states the network goes through once
     the overload relays act, worst overload first, until nothing is above
     its rating. steps[0] is the case as given (its open breakers out; buses
@@ -293,23 +332,56 @@ def cascade(case: Case, soft: bool = False):
     that tripped (trip: row, 0-based; trip_pct: its loading). Per step: res,
     flows and loading as /api/loadflow, dead (bus numbers without supply),
     collapsed (parts lost to voltage collapse), lost_mw, loss_mw. open lists
-    the rows out of service in the case itself. ?soft=true as /api/loadflow."""
+    the rows out of service in the case itself. ?soft=true and ?hour= as
+    /api/loadflow (day is the readout of the last step)."""
     try:
-        b, l, notes = _prep(case, open_ok=True)
+        b0, l, notes = _prep(case, open_ok=True)
+        b = _at_hour(case, b0, hour)
     except Problems as e:
         if not soft:
             raise
         return {"problems": e.problems, "notes": e.notes}
     base = case.settings.base
     steps = _guard(lambda: cascade_study.cascade(b, l, base, case.settings.qlim), "The cascade")
+    day = {} if hour is None else {
+        "day": _moment(case, b0, b, hour, steps[-1]["res"], steps[-1]["dead"])}
     return JSONResponse({
-        "base": base, "notes": notes,
+        **day, "base": base, "notes": notes,
         "open": [int(k) for k in np.flatnonzero(l["InService"].to_numpy(float) == 0)],
         "steps": [{"trip": s["trip"], "trip_pct": s["trip_pct"], "res": to_json(s["res"]),
                    "flows": to_json(s["flows"]), "loading": to_json(s["loading"]),
                    "dead": [int(i) + 1 for i in s["dead"]],
                    "collapsed": [[i + 1 for i in part] for part in s["collapsed"]],
                    "lost_mw": s["lost_mw"], "loss_mw": s["loss_mw"]} for s in steps]})
+
+
+@app.get("/api/day")
+def day_default():
+    """The default day: 24 hourly shares of the entered load and of the solar peak."""
+    return {"load": list(timeline.LOAD), "sun": list(timeline.SUN), "step": timeline.STEP}
+
+
+@app.post("/api/timeline")
+def day_summary(case: Case, soft: bool = False):
+    """The whole day in one answer (timeline.day): a row every quarter of an
+    hour from 00:00 to 24:00 with load_mw, solar_mw, slack_mw, loss_mw, vmin,
+    vmax, max_loading, over, low, high, dead, lost_mw, trips and ok; null
+    where an hour has no solution. Each row is what /api/loadflow?hour=
+    (with a breaker open: /api/cascade?hour=) gives at that hour. load and
+    sun are the curves used. ?soft=true as /api/loadflow."""
+    try:
+        b, l, _ = _prep(case, open_ok=True)
+        load, sun = _day(case)
+    except Problems as e:
+        if not soft:
+            raise
+        return {"problems": e.problems, "notes": e.notes}
+    s = case.settings
+    rows = _guard(lambda: timeline.day(b, l, s.base, s.vmin, s.vmax, load, sun, method=s.method,
+                                       tol=s.tol, qlim=s.qlim, init=s.init, fallback=s.fallback),
+                  "The day")
+    return JSONResponse({"base": s.base, "load": load.tolist(), "sun": sun.tolist(),
+                         "rows": to_json(rows)})
 
 
 # -------------------------------------------------------------------- jobs

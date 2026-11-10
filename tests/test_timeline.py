@@ -195,3 +195,123 @@ def test_case30_day_matches_the_plain_load_flow_at_the_peak():
     assert peak["vmin"] == pytest.approx(res["V (pu)"].min())
     assert peak["load_mw"] == pytest.approx(b["Pd"].sum() * c["base"])
     assert peak["loss_mw"] == day["loss_mw"].max()
+
+
+# ---------------------------------------------------------------- the API
+from fastapi.testclient import TestClient      # noqa: E402
+
+from api.server import app                     # noqa: E402
+
+client = TestClient(app)
+
+
+def imported(name, solar=()):
+    r = client.post("/api/import", json={"filename": f"{name}.m",
+                                         "text": (DATA / f"{name}.m").read_text()})
+    assert r.status_code == 200, r.text
+    case = {k: r.json()[k] for k in ("bus", "lines", "settings")}
+    for row, peak in solar:
+        case["bus"][row]["Solar"] = peak
+    return case
+
+
+def post(path, case):
+    r = client.post(path, json=case)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_api_default_day():
+    out = client.get("/api/day").json()
+    assert out == {"load": list(timeline.LOAD), "sun": list(timeline.SUN), "step": 0.25}
+
+
+def test_api_no_hour_is_the_answer_as_before_whatever_the_day_says():
+    case = imported("case30", solar=[(7, 0.2)])
+    plain = post("/api/loadflow", {k: case[k] for k in ("lines", "settings")}
+                 | {"bus": [{k: v for k, v in row.items() if k != "Solar"} for row in case["bus"]]})
+    assert post("/api/loadflow", dict(case, day={"load": [0.1] * 24})) == plain
+    assert "day" not in plain
+
+
+def test_api_hour_19_is_the_case_as_entered_and_noon_is_lighter():
+    case = imported("case30", solar=[(7, 0.2), (20, 0.1)])
+    plain, peak, noon = (post(f"/api/loadflow{q}", case) for q in ("", "?hour=19", "?hour=12"))
+    assert {k: v for k, v in peak.items() if k != "day"} == plain
+    total = sum(row["Pd"] for row in case["bus"]) * 100
+    assert peak["day"]["hour"] == 19 and peak["day"]["solar_mw"] == 0
+    assert peak["day"]["load_mw"] == pytest.approx(total)
+    assert noon["day"]["load_mw"] == pytest.approx(total * timeline.LOAD[12])
+    assert noon["day"]["solar_mw"] == pytest.approx(30.0)
+    assert noon["loss_mw"] < peak["loss_mw"]
+    for out in (peak, noon):                       # the Slack makes what is left over
+        d = out["day"]
+        gens = sum(row["Pg"] for row in case["bus"] if row["Type"] != "Slack") * 100
+        assert d["slack_mw"] + gens == pytest.approx(d["load_mw"] - d["solar_mw"] + out["loss_mw"])
+
+
+def test_api_own_curves_and_hours_between():
+    case = dict(imported("case14", solar=[(3, 0.3)]), day={"load": [0.5] * 24, "sun": [0.4] * 24})
+    d = post("/api/loadflow?hour=7.25", case)["day"]
+    assert d["load_mw"] == pytest.approx(0.5 * sum(r["Pd"] for r in case["bus"]) * 100)
+    assert d["solar_mw"] == pytest.approx(12.0) and d["hour"] == 7.25
+
+
+@pytest.mark.parametrize("path", ["/api/loadflow?hour=12", "/api/cascade?hour=12", "/api/timeline"])
+def test_api_a_bad_profile_is_a_422_and_soft_gives_the_same_problem(path):
+    case = dict(imported("case14"), day={"load": [1] * 5})
+    hard = client.post(path, json=case)
+    soft = client.post(path + ("&" if "?" in path else "?") + "soft=true", json=case)
+    assert hard.status_code == 422 and soft.status_code == 200
+    assert hard.json()["problems"] == soft.json()["problems"]
+    assert hard.json()["problems"][0].startswith("Day profile: load")
+
+
+@pytest.mark.parametrize("hour", [-1, 24.5])
+def test_api_an_hour_outside_the_day_is_refused(hour):
+    case = imported("case14")
+    for path in ("/api/loadflow", "/api/cascade"):
+        r = client.post(f"{path}?hour={hour}", json=case)
+        assert r.status_code == 422 and r.json()["problems"] == ["hour must be from 0 to 24."]
+
+
+def test_api_timeline_rows_are_the_live_answers():
+    case = imported("case30", solar=[(7, 0.2)])
+    out = post("/api/timeline", case)
+    rows = out["rows"]
+    assert len(rows) == 97 and list(rows[0]) == list(timeline.COLUMNS)
+    assert out["load"] == list(timeline.LOAD) and out["sun"] == list(timeline.SUN)
+    for hour in (0, 12, 19, 22.75):
+        row, live = rows[int(hour * 4)], post(f"/api/loadflow?hour={hour}", case)
+        assert row["hour"] == hour and row["ok"] is True
+        assert row["loss_mw"] == pytest.approx(live["loss_mw"])
+        for key in ("load_mw", "solar_mw", "slack_mw"):
+            assert row[key] == pytest.approx(live["day"][key])
+        assert row["max_loading"] == pytest.approx(max(p for p in live["loading"] if p is not None))
+        assert row["vmin"] == pytest.approx(min(r["V (pu)"] for r in live["res"]))
+
+
+def test_api_cascade_at_an_hour_and_in_the_day_summary():
+    case = imported("case30")
+    case["lines"][27]["InService"] = 0             # line 10-22: a cascade at the evening peak
+    peak, night = post("/api/cascade?hour=19", case), post("/api/cascade?hour=3", case)
+    assert {k: v for k, v in peak.items() if k != "day"} == post("/api/cascade", case)
+    assert len(peak["steps"]) > 2 and len(night["steps"]) < len(peak["steps"])
+    rows = post("/api/timeline", case)["rows"]
+    for hour, out in ((19, peak), (3, night)):
+        row, last = rows[hour * 4], out["steps"][-1]
+        assert row["trips"] == len(out["steps"]) - 1 and row["dead"] == len(last["dead"])
+        assert row["lost_mw"] == pytest.approx(last["lost_mw"])
+        assert row["slack_mw"] == pytest.approx(out["day"]["slack_mw"])
+    assert rows[76]["dead"] > 0 and rows[76]["lost_mw"] > 0
+
+
+def test_api_an_hour_with_no_solution_is_a_row_with_nulls():
+    case = client.get("/api/case/5-bus (demo)").json()
+    for row in case["bus"]:
+        row["Pd"] = row["Pd"] * 6
+    case["settings"]["fallback"] = False
+    rows = post("/api/timeline", case)["rows"]
+    bad = [r for r in rows if not r["ok"]]
+    assert bad and len(bad) < len(rows)
+    assert bad[0]["slack_mw"] is None and bad[0]["vmin"] is None and bad[0]["load_mw"] > 0
