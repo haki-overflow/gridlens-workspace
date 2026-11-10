@@ -1,4 +1,4 @@
-# Notes for the next session (v3.4 DONE: cases above 118 deleted; next is roadmap item 4 -> FABLE 5.2)
+# Notes for the next session (v3.5 DONE: CI with a test badge; next is roadmap item 4 -> FABLE 5.2)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -14,6 +14,11 @@ it respond live. The user is new to power systems: keep each feature simple and 
 - UI = TypeScript web workspace (web/src); engine stays Python (numpy/scipy); Streamlit app to be
   retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
 - Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
+
+## DONE in v3.5 (Opus 5.5, 2026-11-10), branch v3.5 pushed
+- CI on GitHub Actions (roadmap "alongside, early"): python tests + web build on every push, badge
+  at the top of README. User, 2026-11-10: "keep committing, I wanna see a good commit history":
+  small commits per step, as the commit rules below say. Bump the badge's ?branch= with the version.
 
 ## DONE in v3.4 (user's go 2026-11-10), branch v3.4 pushed
 - Deleted case300, case1354pegase, case2383wp, their stored N-1 tables, tools/make_n1_reference.py,

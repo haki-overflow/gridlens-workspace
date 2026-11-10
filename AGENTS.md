@@ -213,3 +213,7 @@ LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Ser
 ## v3.4: cases stop at IEEE 118
 - The user's call (2026-11-09, go 2026-11-10): no case above 118 buses. Gone: tests/data case300.m, case1354pegase.m, case2383wp.m, the stored N-1 tables (n1_case300*, n1_case2383wp*), tools/make_n1_reference.py (it only made those tables), their rows in reference_pf.json and the tests built on them (the case2383wp gates in test_reference / test_n1 / test_live, the GRIDLENS_BIG test, the case300 series-capacitor import, the case1354pegase layout timing). Live speed gate now: case118 /api/loadflow under 200 ms. The engine is unchanged: big MATPOWER files still import and solve; the earlier sections keep the numbers measured on them as history.
 
+## v3.5: CI on GitHub Actions
+- `.github/workflows/tests.yml` runs on every push and pull request: job `python` (Python 3.13, `pip install -r requirements.txt`, `python -m pytest -q`, about 1 min) and job `web` (Node 22, `npm ci`, `npm run build` = tsc + vite). The browser checks (tools/walkthrough.py, live_check.py) are not in CI: they need the server and Chromium; run them by hand before a push.
+- README badge: `tests.yml/badge.svg?branch=v3.5`. The default branch is v1.0, which has no workflow, so the badge names the version branch: change `?branch=` with every version bump (with web/package.json, api/server.py and shell.ts).
+
