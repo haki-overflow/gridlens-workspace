@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 import controls
+import dclink
 import model
 import n1 as fastn1
 from solver import islands as _islands
@@ -79,6 +80,7 @@ def prep_case(bus_df, lines_df, cfg, open_ok=False):
     l["InService"] = [1.0 if _on(v) else 0.0 for v in l["InService"]] \
         if "InService" in l else 1.0
     off = int((l["InService"] == 0).sum())
+    l = dclink.prepare(l, float(cfg.get("base", 100.0) or 1))   # DC links leave the AC network
     if off:
         notes.append(f"{off} branch(es) are out of service and carry no flow.")
 
@@ -157,7 +159,8 @@ def prep_case(bus_df, lines_df, cfg, open_ok=False):
         dark = []
         if open_ok and dead:
             # with every breaker closed, which Slack-less groups remain?
-            unwired = {i for isl in _islands(n, l.assign(InService=1.0)) for i in isl
+            unwired = {i for isl in _islands(n, l.assign(InService=(~dclink.is_dc(l)).astype(float)))
+                       for i in isl
                        if not any(b["Type"].iloc[j] == "Slack" for j in isl)}
             dark = [isl for isl in dead if not unwired & set(isl)]
             dead = [isl for isl in dead if unwired & set(isl)]
@@ -176,7 +179,7 @@ def prep_case(bus_df, lines_df, cfg, open_ok=False):
         probs.append("There are no lines: add at least one line between two "
                      "buses.")
     if not probs:
-        probs = controls.check(b, l)
+        probs = controls.check(b, l) + dclink.check(b, l)
     return b, l, probs, notes
 
 
@@ -249,7 +252,16 @@ def _try(b, l, method, tol, qlim, init, damp):
 
 
 def loadflow(b, l, method, tol, qlim=False, init="flat", fallback=True):
-    """The main load flow. The chosen method and start are tried first (so a
+    """The main load flow; with DC links in the case (dclink.py) the AC
+    network and the links are solved in turn. Returns what _ac_loadflow
+    does, the links' powers in their rows of flows."""
+    if dclink.present(l):
+        return dclink.settle(b, l, lambda bb: _ac_loadflow(bb, l, method, tol, qlim, init, fallback))
+    return _ac_loadflow(b, l, method, tol, qlim, init, fallback)
+
+
+def _ac_loadflow(b, l, method, tol, qlim=False, init="flat", fallback=True):
+    """The AC load flow. The chosen method and start are tried first (so a
     case that converges gives exactly what solve_loadflow gives); if it does
     not converge and fallback is on, ATTEMPTS are tried in turn (without
     Gauss-Seidel above TEACH_MAX buses, where it is refused as the method). Returns
@@ -320,6 +332,8 @@ def line_loading(flows, l, base):
     """MVA through each branch (larger end) and % of its Rate (MVA, 0 = none)."""
     s = np.maximum(np.hypot(flows["P_ij"], flows["Q_ij"]),
                    np.hypot(flows["P_ji"], flows["Q_ji"])).to_numpy(float) * base
+    mw = np.maximum(flows["P_ij"].abs(), flows["P_ji"].abs()).to_numpy(float) * base
+    s = np.where(dclink.is_dc(l), mw, s)          # a DC link is rated in MW
     rate = pd.to_numeric(l["Rate"], errors="coerce").fillna(0).to_numpy(float) \
         if "Rate" in l else np.zeros(len(l))
     pct = np.where(rate > 0, s / np.where(rate > 0, rate, 1) * 100, np.nan)
@@ -343,6 +357,7 @@ def run_study(b, l, method, tol, base, vmin, vmax, qlim=False, init="flat",
         b, l, method, tol, qlim, init, fallback)
     used = next((a for a in attempts if a["Converged"]), attempts[0])
     rows, notes = [], []
+    b_in, b = b, dclink.held(b, l, res if ok else None)   # the studies hold the DC links as loads
     for i, m in enumerate(METHODS):
         say(STAGES[1], i, len(METHODS))
         if m == "Gauss-Seidel" and len(b) > TEACH_MAX:
@@ -371,14 +386,15 @@ def run_study(b, l, method, tol, base, vmin, vmax, qlim=False, init="flat",
         n1_text = n1_text.drop(columns=["Lost load (MW)", "Buses cut off"])
     pv = pv_curve(b, l, qlim=qlim, progress=lambda d, t: say(STAGES[3], d, t))
     loss = flows["Loss_P"].sum() * base
-    load = b["Pd"].sum() * base
+    load = b_in["Pd"].sum() * base
     k = int(np.where(b["Type"].values == "Slack")[0][0])
     return dict(res=res, flows=flows, ok=ok, its=len(hist) - 1, hist=hist,
-                method=method, tol=tol, b=b, l=l, cmp=cmp_df,
+                method=method, tol=tol, b=b_in, l=l, cmp=cmp_df,
                 n1=n1, pv=pv, loss=loss, load=load, vmin=vmin, vmax=vmax, base=base,
                 qlog=qlog, b_lf=b_lf, attempts=attempts, hint=hint,
                 solved_with=f"{used['Method']} ({used['Start']} start)",
                 loading=loading,
+                **({"dc": dclink.states(l, res, base)} if ok and dclink.present(l) else {}),
                 slack_k=k + 1, slack_p=res["P_inj"].iloc[k] * base,
                 summary=(f"Method: {method}, base {base} MVA\n"
                          + (f"({method} did not converge; solved with "

@@ -523,10 +523,13 @@ def case_to_pu(bus, lines, sbase):
             l[c] = _num(l, c) / z
     if "B" in l:
         l["B"] = _num(l, "B") * 1e-6 * z
+    for c in ("Pdc", "Qf", "Qt"):          # a DC link's powers (dclink.py)
+        if c in l:
+            l[c] = pd.to_numeric(l[c], errors="coerce") / sbase
     for k in np.flatnonzero(ok):
         name = f"{f[k]}-{t[k]}"
         kf, kt = kv[f[k] - 1], kv[t[k] - 1]
-        trafo = str(l["Kind"].iloc[k]).lower() == "trafo" if "Kind" in l else False
+        trafo = str(l["Kind"].iloc[k]).lower() in ("trafo", "dc") if "Kind" in l else False
         if abs(kf - kt) > 0.01 * max(kf, kt) and not trafo:
             notes.append(f"Branch {name} joins {kf:g} kV and {kt:g} kV buses but is not "
                          "marked as a transformer (Kind = trafo); its ohms were referred to "
