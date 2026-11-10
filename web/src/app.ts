@@ -289,6 +289,7 @@ export interface State {
   paused: boolean; // live mode: the flow dots stand still
   hour: number | null; // the 24 h day: the hour on the diagram (0 to 24); null = the case as entered
   fault: FaultAt | null; // a short circuit shown on the diagram: the bus (row index) and the fault type
+  motor: { bus: number } | null; // a motor start shown on the diagram: the bus (row index) whose motor starts
   openDocs: string[];
   activeDoc: string;
   view: View;
@@ -305,7 +306,7 @@ export const DEFAULT_SETTINGS: Settings = {
 const KEY = "gridlens.project";
 const fresh = (): State => ({
   case: null, results: null, solvedCase: null, solvedSig: null, selection: null, started: false, outage: null, conversion: null,
-  live: true, paused: false, hour: null, fault: null, openDocs: ["canvas"], activeDoc: "canvas",
+  live: true, paused: false, hour: null, fault: null, motor: null, openDocs: ["canvas"], activeDoc: "canvas",
   view: { grid: false, flows: false, angles: false }, messages: [],
   fileName: "untitled.gridlens.json",
 });
@@ -348,6 +349,7 @@ export function setState(patch: Partial<State>, history = true): void {
     void stop(true);
     dropLive();
     if (!("fault" in patch)) patch = { ...patch, fault: null };   // it belonged to the case that is gone
+    if (!("motor" in patch)) patch = { ...patch, motor: null };
   }
   if (history && "case" in patch && patch.case !== state.case && state.case) {
     undoStack.push(state.case);
@@ -358,6 +360,7 @@ export function setState(patch: Partial<State>, history = true): void {
   for (const fn of listeners) fn(state);
   wantLive();
   wantFault();
+  wantMotor();
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
     try {
@@ -386,7 +389,8 @@ function swapCase(from: CaseData[], to: CaseData[]): void {
   const sel = state.selection;
   const keep = sel && (sel.kind === "bus" ? sel.index < c.bus.length : sel.index < c.lines.length);
   const fault = state.fault && state.fault.bus < c.bus.length ? state.fault : null;
-  setState({ case: c, selection: keep ? sel : null, outage: null, fault }, false);
+  const motor = state.motor && state.motor.bus < c.bus.length ? state.motor : null;
+  setState({ case: c, selection: keep ? sel : null, outage: null, fault, motor }, false);
 }
 
 export function undo(): void {
@@ -401,8 +405,10 @@ export function caseSig(c: CaseData | null): string | null {
   // bar positions (x, y) only place the diagram; they do not change results.
   // Solar and the day curves only count at an hour of the day (daySig): Run
   // solves the case as entered. The short-circuit data (Sk, Sr, Xd, K0, Vector)
-  // only count for a fault (faultSig): no load flow uses them
-  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, Sk: _k, Sr: _r, Xd: _d, K0: _z, ...b }) => b),
+  // only count for a fault (faultSig), the motors (Motor, Starter) for a motor
+  // start (motorSig): no load flow uses them
+  return c ? JSON.stringify([c.bus.map(({ x: _x, y: _y, Solar: _s, Sk: _k, Sr: _r, Xd: _d, K0: _z, Motor: _m,
+    Starter: _t, ...b }) => b),
     c.lines.map(({ K0: _z, Vector: _v, ...l }) => l), c.settings]) : null;
 }
 
@@ -769,11 +775,120 @@ async function faultSolve(): Promise<void> {
 export function placeFault(i: number | null): void {
   if (i === null) {
     if (state.fault) setState({ fault: null });
-  } else setState({ fault: { bus: i, kind: state.fault?.kind ?? "3-phase" } });
+  } else setState({ fault: { bus: i, kind: state.fault?.kind ?? "3-phase" }, motor: null });
 }
 
 export function setFaultKind(kind: string): void {
   if (state.fault && state.fault.kind !== kind) setState({ fault: { ...state.fault, kind } });
+}
+
+// ---- motor start -------------------------------------------------------
+
+// An induction motor starting (motors.py): State.motor names the bus whose
+// motor starts, and /api/motorstart answers three load flows, before /
+// starting (the motor at standstill) / running, with the dip at every bus.
+// Kept out of the state like the fault: one request in flight, the newest
+// start wins, dropped when the case is replaced. It shows the case as
+// entered (not the hour of the day), as Run does.
+export interface MotorStage {
+  ok: boolean;
+  res?: Rec[]; flows?: Rec[]; loading?: (number | null)[]; loss_mw?: number;
+  controls?: Controls;
+}
+export interface MotorAns {
+  key: string;            // the start and the case it was worked out for
+  bus: number; starter: string; share: number; motor_mw: number; rated_ka: number; start_mva_full: number;
+  v_before: number | null; v_starting: number | null; v_running: number | null;
+  start_ka: number | null; start_mva: number | null; torque: number | null;
+  dip: (number | null)[];  // % per bus, before -> starting
+  worst: number | null; worst_dip: number | null;
+  verdict: "ok" | "deep" | "fails"; words: string;
+  stages: MotorStage[];   // before, starting, running
+  base: number;
+  notes: string[];
+  problems?: string[];    // bad data: nothing else is filled in
+}
+
+/** Starters as the API names them, and in words. */
+export const STARTERS: [string, string][] = [["DOL", "Direct on line"], ["Star-delta", "Star-delta"],
+  ["Autotransformer", "Autotransformer 65 %"]];
+export const MOTOR_SIZE = 0.05;     // pu, a new motor (MW x base in actual units)
+export const MOTOR_VMIN = 0.8, MOTOR_DIP = 10;   // the limits motors.py checks (pu at the motor, % elsewhere)
+
+let motorAns: MotorAns | null = null;
+const motorListeners = new Set<(a: MotorAns | null) => void>();
+let motorCase: CaseData | null = null, motorAt: State["motor"] = null;   // last looked at
+let motorKey: string | null = null;     // asked for, or already answered
+let motorBusy = false, motorAgain = false, motorGen = 0;
+
+export const motorAnswer = () => motorAns;
+
+export function onMotor(fn: (a: MotorAns | null) => void): () => void {
+  motorListeners.add(fn);
+  return () => motorListeners.delete(fn);
+}
+
+function setMotor(a: MotorAns | null): void {
+  if (a === motorAns) return;
+  motorAns = a;
+  for (const fn of motorListeners) fn(a);
+}
+
+/** Called after every state change: ask again when the start or the case changed. */
+function wantMotor(): void {
+  const m = state.motor, c = state.case;
+  if (!m || !c) {
+    if (motorKey !== null || motorAns) {
+      motorGen += 1;
+      motorCase = motorAt = motorKey = null;
+      setMotor(null);
+    }
+    return;
+  }
+  if (c === motorCase && m === motorAt) return;
+  motorCase = c;
+  motorAt = m;
+  const key = `${m.bus}|${faultSig(c)}`;   // everything but the bar positions
+  if (key === motorKey) return;
+  motorKey = key;
+  void motorSolve();
+}
+
+async function motorSolve(): Promise<void> {
+  if (motorBusy) {
+    motorAgain = true;
+    return;
+  }
+  motorBusy = true;
+  try {
+    do {
+      motorAgain = false;
+      const c = state.case, m = state.motor, key = motorKey, gen = motorGen;
+      if (!c || !m || key === null) break;
+      try {
+        const out = await call<Omit<MotorAns, "key">>("POST", "/api/motorstart?soft=true",
+          { case: c, bus: m.bus + 1, kv: SC_KV });
+        if (gen === motorGen && !motorAgain) {
+          setMotor({ ...out, key });
+          if (!out.problems) log(out.verdict === "ok" ? "info" : "warn", `Motor start at bus ${m.bus + 1}: ${out.words}`);
+        }
+      } catch (e) {
+        if (gen !== motorGen) continue;
+        setMotor(null);
+        motorKey = null;   // asked again on the next change
+        report(e, "The motor start");
+      }
+    } while (motorAgain);
+  } finally {
+    motorBusy = false;
+  }
+}
+
+/** Start the motor at bus i (row index) on the diagram, or with null stop showing it. */
+export function startMotor(i: number | null): void {
+  if (i === null) {
+    if (state.motor) setState({ motor: null });
+  } else setState({ motor: { bus: i }, fault: null });
 }
 
 export function isStale(s: State = state): boolean {
@@ -1022,7 +1137,7 @@ export function delBus(c: CaseData, i: number): void {
   const fix = (v: unknown) => (Number(v) > i + 1 ? Number(v) - 1 : Number(v));
   const lines = c.lines.filter((l) => Number(l.From) !== i + 1 && Number(l.To) !== i + 1)
     .map((l) => ({ ...l, From: fix(l.From), To: fix(l.To) }));
-  setState({ case: { ...c, bus: c.bus.filter((_, k) => k !== i), lines }, selection: null, outage: null, fault: null });
+  setState({ case: { ...c, bus: c.bus.filter((_, k) => k !== i), lines }, selection: null, outage: null, fault: null, motor: null });
 }
 
 export function editBus(c: CaseData, i: number, patch: Rec, extra: Extra = {}): void {
