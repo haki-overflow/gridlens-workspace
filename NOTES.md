@@ -1,4 +1,4 @@
-# Notes for the next session (v3.3 DONE: tap changers + switched banks; next is roadmap item 4 -> FABLE 5.2)
+# Notes for the next session (v3.4 DONE: cases above 118 deleted; next is roadmap item 4 -> FABLE 5.2)
 
 Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
@@ -15,10 +15,10 @@ it respond live. The user is new to power systems: keep each feature simple and 
   retired. Delivery = Windows installer (local Python server), not a browser/WebAssembly build.
 - Steady-state (phasor) simulation repeated fast, not EMT waveforms; the app says so.
 
-## DECIDED (user, 2026-11-09, after v3.2 started), to do later, not yet done
-- DELETE case300, case1354pegase, case2383wp and the tests built on them (test_reference.py rows,
-  test_n1.py tables, test_live.py case2383wp gate, GRIDLENS_BIG test). Answered: yes. Do it as its
-  own small step when the user says go (not mid-feature).
+## DONE in v3.4 (user's go 2026-11-10), branch v3.4 pushed
+- Deleted case300, case1354pegase, case2383wp, their stored N-1 tables, tools/make_n1_reference.py,
+  their reference_pf.json rows and the tests on them. Live gate now case118 (< 200 ms). 313 tests
+  pass in about 60 s (was 92 s). Details: AGENTS.md "v3.4". Engine untouched.
 - v3.1 and v3.2 were Fable 5.2 work; both are done.
 
 ## v3.0 = live mode (approved plan; done)
@@ -94,8 +94,6 @@ peak). Data tables have Solar and Day profile tabs. Details: AGENTS.md "v3.2".
 - Ideas left out on purpose (offer, do not build unasked): different profiles per bus (homes /
   industry), wind, a battery (needs state carried between hours), cloudy-day presets, generator
   dispatch following the load, a table / CSV export of the day's rows, weekday vs weekend.
-- STILL NOT DONE: delete case300 / case1354pegase / case2383wp and their tests (decided yes, see
-  DECIDED above): its own small step when the user says go.
 - (done in v3.3) roadmap item 3, tap changers + switched banks (Opus 5.5, user's go 2026-11-10).
 
 ## v3.3 = tap changers (ULTC) + switched banks (roadmap item 3; DONE by Opus 5.5, 2026-11-10), branch v3.3 pushed

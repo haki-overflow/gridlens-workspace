@@ -19,7 +19,7 @@ A Python tool that solves an N-bus power system and turns the results into somet
 - Optional columns: transformer taps (`Tap`) and bus shunts (`Bs`) appear only when ticked; `Tap = 1`, `Bs = 0` and missing `B` are filled automatically before solving.
 - Every study runs on **Run study** and has its own page (Dashboard, Network diagram, Solver check, Contingency N-1, PV analysis, Fault levels, Study report), each with its own URL and an "Open in new tab" link. Results are cached, so a page opened in a new browser tab shows the last solved study without re-running.
 - Interactive one-line diagram (Plotly): wheel zoom, drag pan, hover for P/Q/S per line and per bus, click a bus or line to inspect it; optional flow, angle, load, generator and breaker layers. Optional bus columns `x`, `y` override the layout.
-- Pre-solve validation with friendly, specific errors (slack count, lines to missing buses, zero impedance R = X = 0, disconnected network, bad numbers). Series capacitors (negative X) are accepted since v2.3, so MATPOWER's case300 loads.
+- Pre-solve validation with friendly, specific errors (slack count, lines to missing buses, zero impedance R = X = 0, disconnected network, bad numbers). Series capacitors (negative X) are accepted since v2.3.
 - Export: the Study report page downloads the generated report as Markdown.
 
 ### Textbook problems (v1.2)
