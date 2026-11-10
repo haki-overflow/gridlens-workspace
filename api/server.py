@@ -675,6 +675,13 @@ class _Web(StaticFiles):
     every request, so a build made while the server runs is picked up;
     until it exists "/" redirects to the API docs."""
 
+    async def check_config(self):
+        # StaticFiles checks its directory before the first request; with no
+        # build yet there is nothing to check (get_response redirects)
+        if (DIST / "index.html").is_file():
+            self.directory = DIST
+            await super().check_config()
+
     async def get_response(self, path, scope):
         if not (DIST / "index.html").is_file():
             return RedirectResponse("/docs")
