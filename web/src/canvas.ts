@@ -398,8 +398,9 @@ function dayBar(host: HTMLElement, wrap: HTMLElement): void {
     const kind = row ? markOf(row) : "";
     const solar = s.case!.bus.some(isSolar);
     note.textContent = note.title = row && kind ? noteOf(row)
-      : !solar ? "No solar yet: add some with the Solar tool (S)."
-        : hour === 19 ? "19:00 is the case as entered: the evening peak, no sun." : "";
+      : (m?.slack_mw ?? 0) < -0.05 ? "The other generators and the solar make more than the load: the Slack bus takes in the rest."
+        : !solar ? "No solar yet: add some with the Solar tool (S)."
+          : hour === 19 ? "19:00 is the case as entered: the evening peak, no sun." : "";
     note.className = `day-note ${kind}`;
   };
   subscribe(paint);
