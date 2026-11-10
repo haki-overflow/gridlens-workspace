@@ -18,7 +18,7 @@ from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
 
-BUS = ["Num", "Name", "Type", "kV", "V", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
+BUS = ["Num", "Name", "Type", "kV", "V", "Va", "Pd", "Qd", "Pg", "Qg", "Qmin", "Qmax", "Gs", "Bs",
        "Solar", "Bank", "x", "y"]
 BRANCH = ["From", "To", "R", "X", "B", "Tap", "Ctrl", "Vref", "Shift", "Rate", "InService", "Kind"]
 NEED_BUS, NEED_BRANCH = ("Type",), ("From", "To", "R", "X")
@@ -34,6 +34,7 @@ HELP = {
     "Type": ("Slack (one per island), PV (generator holds V) or PQ (load bus)", "", ""),
     "kV": ("Base voltage", "kV", "kV"),
     "V": ("Voltage set-point (Slack and PV buses)", "pu", "pu"),
+    "Va": ("Voltage angle: the Slack's reference angle", "deg", "deg"),
     "Pd": ("Load, real power", "pu", "MW"), "Qd": ("Load, reactive power", "pu", "MVAr"),
     "Pg": ("Generation, real power (PV buses)", "pu", "MW"),
     "Qg": ("Generation, reactive power", "pu", "MVAr"),
@@ -73,9 +74,10 @@ def _sheet(wb, title, cols, rows, units):
     for j, c in enumerate(cols, 1):
         cell = ws.cell(1, j, c)
         cell.font, cell.fill = HEAD, FILL
-        what, pu, act = HELP[c]
+        what, pu, act = HELP.get(c, ("", "", ""))
         unit = act if units == "actual" else pu
-        cell.comment = Comment(f"{what}" + (f" ({unit})" if unit else ""), "GridLens")
+        if what:
+            cell.comment = Comment(f"{what}" + (f" ({unit})" if unit else ""), "GridLens")
         ws.column_dimensions[cell.column_letter].width = max(8, len(c) + 3)
     for i, r in enumerate(rows, 2):
         for j, c in enumerate(cols, 1):
@@ -125,7 +127,9 @@ def template(case=None):
     dv.add("B3")
     st.cell(3, 3, "pu: per unit on Base MVA; actual: MW, MVAr, kV, ohm, uS (bus kV needed)")
     st.column_dimensions["A"].width, st.column_dimensions["B"].width = 16, 18
-    keep = lambda df, cols: [c for c in cols if c in df or c in BASIC]
+    # known columns in their order, then any others the case carries (nothing is lost)
+    keep = lambda df, cols: [c for c in cols if c in df or c in BASIC] + [
+        c for c in df.columns if c not in cols and c not in BUS + BRANCH]
     wb_bus = _sheet(wb, "Buses", keep(bus, BUS), bus.to_dict("records"), units)
     _choice(wb_bus, wb_bus.cell(1, keep(bus, BUS).index("Type") + 1).column_letter, ["Slack", "PV", "PQ"])
     cols = keep(lines, BRANCH)
