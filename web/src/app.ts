@@ -273,6 +273,7 @@ export interface Study extends Rec {
   loss: number; load: number; slack_k: number; slack_p: number; summary: string;
   pv: { curve: Rec[]; lambda_max: number }; notes: string[]; qlog: Rec[];
   hint: string; solved_with: string; attempts: Rec[]; loading: Rec[];
+  dc?: DcState[];
 }
 export interface Selection { kind: "bus" | "branch"; index: number }
 export interface Msg { t: string; level: "info" | "ok" | "warn" | "error"; text: string }
@@ -441,6 +442,15 @@ export interface Live {
   cascade?: Cascade;    // a breaker is open: what the overload relays did (res, flows = the last step)
   play?: boolean;       // a breaker was just clicked: the diagram plays the steps
   controls?: Controls;  // tap changers and switched banks, where they ended (none in the case: absent)
+  dc?: DcState[];       // the DC links that run, what each does (none in the case: absent)
+}
+
+/** A DC link at the load flow's voltages (dclink.states): MW taken at From and delivered at To,
+ *  MVAr each end draws (negative = feeds in), and for an LCC link its angles, taps and DC values. */
+export interface DcState {
+  k: number; tech: string; send: number; receive: number;
+  p_from_mw: number; p_to_mw: number; q_from_mvar: number; q_to_mvar: number; loss_mw: number;
+  alpha?: number; gamma?: number; tap_r?: number; tap_i?: number; vd_r?: number; vd_i?: number; id?: number; limited?: string;
 }
 
 // Tap changers (ULTC) and switched banks (controls.py): the server moves them
@@ -1219,6 +1229,11 @@ type Extra = Partial<State>;
 export const NEW_BUS: Rec = { Type: "PQ", V: 1, Pg: 0, Qg: 0, Pd: 0, Qd: 0, Bs: 0 };
 export const NEW_LINE: Rec = { R: 0.01, X: 0.1, B: 0, Tap: 1 };
 export const NEW_TRAFO: Rec = { R: 0, X: 0.1, B: 0, Tap: 1, Kind: "trafo" };
+export const isDc = (l: Rec | undefined) => String(l?.Kind ?? "").toLowerCase() === "dc";
+/** A new DC link (dclink.py): 0.1 pu from From to To, rated twice that, classic (LCC). */
+export const newDc = (c: CaseData): Rec => ({ R: 0, X: 0, B: 0, Tap: 1, Kind: "dc", Tech: "LCC", DcLoss: 1,
+  Pdc: c.settings.units === "actual" ? 0.1 * c.settings.base : 0.1, Rate: 0.2 * c.settings.base });
+export const DC_TECHS: [string, string][] = [["LCC", "LCC (classic, thyristors)"], ["VSC", "VSC (voltage-source)"]];
 
 const finite = (v: unknown) => v !== null && v !== "" && v !== undefined && Number.isFinite(Number(v));
 

@@ -334,6 +334,13 @@ pre.answer { background: var(--canvas); border: 1px solid var(--border); padding
   border: 1px solid var(--axis); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 100%; font-variant-numeric: tabular-nums; }
 /* trip + cascade: breakers, open and tripped branches, the cascade chip */
+/* a DC link (HVDC): a dash-dot line with a converter box at each end of the DC part */
+.branch.dc { stroke: var(--c3); stroke-dasharray: 12 3 2 3; }
+.dc-sym { fill: var(--canvas); stroke: var(--c3); stroke-width: 1.5px; pointer-events: none; }
+.dc-sym.sel { stroke: var(--accent); }
+.dc-sym.off { stroke: var(--muted); }
+.dc-label { fill: var(--c3); }
+.dc-label.bad { fill: var(--red); }
 .branch.open { stroke: var(--muted); stroke-dasharray: 3 5; }
 .branch.open.sel { stroke: var(--accent); }
 .branch.going { animation: going 550ms steps(2, jump-none) infinite; }
