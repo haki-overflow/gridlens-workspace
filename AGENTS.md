@@ -1,19 +1,21 @@
-# Power System Analysis (load flow, N-1, short circuit, AI report)
+# GridLens: live grid simulator (load flow, N-1, short circuit, harmonics, reliability)
+
+Read first when picking up the work: docs/dev/NOTES.md (where things stand, decisions, rules from the user).
 
 ## What this project does
-Python tool that solves an N-bus power system and produces:
-1. **Data**: bus voltages/angles, line flows, losses, N-1 contingency table, fault table (all exportable as CSV).
-2. **Matplotlib figures**: network diagram colored by bus voltage, voltage profile, post-fault voltages, convergence history, method comparison.
-3. **A written report**: the solver computes everything, a local open-weight LLM (Gemma via LM Studio) only explains the results in plain English.
-
-Built for Hacktoberfest, so everything must use open-weight models and open-source libraries only.
+A power system simulator: a Python engine (numpy / scipy) behind a FastAPI server, and a TypeScript web
+workspace (web/) where a network is drawn or imported and answers follow every edit. Studies: load flow
+(NR, FD, GS, DC), N-1, P-V curve, trip + cascade, a 24 h day with solar, tap changers and banks, IEC 60909
+short circuit, motor starting, harmonics, HVDC links, cables and reliability of supply. An optional
+plain-English report is written by a local model through LM Studio from the solver's numbers only.
+Open-source libraries only.
 
 ## Golden rules
 - **The solver does all the math. The LLM never computes or invents numbers.** The report prompt may only use numbers passed in the summary.
 - All quantities are **per unit**. Base MVA is a setting. Line `B` = total line charging susceptance (split B/2 at each end; on a tapped branch the From half sits behind the tap, Yff = (y + jB/2)/a², as in MATPOWER, since v2.6).
 - Do NOT change solver logic unless explicitly asked. Refactors are move-only; verify with a comparison script that old and new outputs match exactly.
 - Keep code short and readable. Small functions, one job per module, easy to debug.
-- Use only: numpy, scipy (sparse matrices, v2 engine), pandas, matplotlib, plotly, streamlit, requests, openpyxl (Excel template, v3.6, user OK 2026-11-10), pytest, fastapi, httpx, uvicorn. Ask before adding a dependency.
+- Use only: numpy, scipy (sparse matrices, v2 engine), pandas, requests, openpyxl (Excel template, v3.6, user OK 2026-11-10), pytest, fastapi, httpx, uvicorn. Ask before adding a dependency.
 - Fix bugs in the module that owns them. Do not patch around them in callers.
 
 ## Layout (v1.3: few files, each with one job)
@@ -35,7 +37,7 @@ gridcore.py    prep_case (validation, islands), loadflow (fallback chain,
                failure_hint), run_study, solve_case (load flow on a
                model.Case, results by element ID), outage, line_loading; the
                CASES examples; ai_report / lm_models (LM Studio). No
-               Streamlit; used by app.py and the API
+               web; used by the API
 cascade.py     trip + cascade (v3.1): steady (every part with a Slack solved,
                the rest dark), cascade (worst overload trips, solve again)
 timeline.py    the 24 h day (v3.2): profile (load and sun curves), share, at_hour
@@ -71,12 +73,8 @@ formats.py     case file readers: MATPOWER .m (read_matpower_model -> model.Case
                read_matpower -> v1 tables via model.to_tables), IEEE common data
                format, CSV templates -> GridLens case (per unit, bus rows, file
                numbers in Num)
-figures.py     palette from theme.css, matplotlib / Plotly styles, matplotlib
-               charts, the interactive one-line diagram (layout, routing, hover).
-               No Streamlit (the API imports it)
-ui.py          Streamlit helpers and pages: HTML helpers, editable tables,
-               Problem input, textbook topic pages, worked-solution pages
-app.py         Streamlit GUI (main): pages, modes, inputs, cached studies
+figures.py     palette from theme.css (contrast check) and the one-line diagram's
+               layout (layered / stress), used by the API
 theme.css      all colours/sizes as CSS variables (single KiCad-style dark theme)
 api/           FastAPI server (server.py endpoints, schema.py JSON helpers);
                run_api.sh, docs at http://localhost:8000/docs
@@ -84,8 +82,6 @@ web/           PSCAD-style workspace (Vite + TypeScript + D3), 8 files in
                src/ (see "Workspace UI"); run_workspace.sh serves it on :8000
 tools/         names.py (proves a merge lost nothing), check_contrast.py,
                sync_tokens.py, shots.py
-legacy/        power_flow_methods.py + check_refactor.py: the pre-refactor
-               baseline, kept for reference only (not part of the app)
 tests/         pytest suite (run: venv/bin/python -m pytest)
 ```
 Where to find things: one job per file, banner comments (`# ====`, `// ----`)
@@ -93,7 +89,7 @@ mark the sections inside it in the order of the small files they replaced.
 New study maths goes in its own module next to the existing ones (never inside
 `solver.py`), with a page module for the UI and tests that tie it back to the
 solver where they overlap.
-The original single-file version lives in `legacy/power_flow_methods.py`.
+The original single-file version is in the git history (removed with legacy/ in v3.6).
 
 ## Data model
 - **Bus DataFrame** columns: `Type` (Slack/PV/PQ), `V`, `Pg`, `Qg`, `Pd`, `Qd`, `Bs` (shunt susceptance). Optional: `Gs` (shunt conductance, in the Ybus), `Va` (deg: the Slack's reference angle and the set-point start), `Qmin`, `Qmax` (pu generator Q limits), `kV` (base kV), `Num`, `Name` (labels; lines still refer to bus rows 1..N), `x`, `y` (diagram position).
@@ -116,9 +112,9 @@ The original single-file version lives in `legacy/power_flow_methods.py`.
 ## Run
 ```
 pip install -r requirements.txt
-streamlit run app.py
+./run_workspace.sh          # builds web/ if needed (Node 18+), serves it and the API on :8000
 ```
-LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Server (port 1234). The app lists loaded models from `http://127.0.0.1:1234/v1/models`; no model id is hardcoded.
+LM Studio is only needed for the optional report: load a model, Start Server (port 1234).
 
 ## Report generation
 - Summary string is built from solver results (bus table, total loss in MW, voltage limits, worst N-1 outages) and sent to `/chat/completions`.
@@ -135,28 +131,20 @@ LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Ser
 5. (fixed in v2.5) PV Q limits are optional (`solver.solve_with_qlimits`, default off); when on they apply to the main load flow, N-1 and the P-V curve (not to the 3-method check, which compares the methods).
 6. Sequence networks are reactance-only; Δ-Y 30° phase shifts are not modelled.
 
-## UI (app.py + ui.py + figures.py)
-- Sidebar **Mode**: Quick (case source only), Standard (adds a collapsible **Study settings** group: method, base MVA, voltage limits), Advanced (adds tap / shunt / generator-Q-limit toggles and solver tolerance to it). Untouched fields use defaults. Base MVA is stored in `_base` (the widget is rebuilt from it), so Problem input can set it.
-- `Tap` and `Bs` columns appear only when their Advanced toggles are on; `_prep` in `app.py` fills `Tap = 1`, `Bs = 0` and missing `B` before calling the solver, and warns when hidden non-default data exists.
-- All studies (N-1, solver check, PV analysis, fault levels, study report) run on **Run study** (Dashboard, below the case tables) or **Re-run study** (header of every results page). The banner is drawn after the page runs and shows amber STALE when `_inputs_sig(cfg)` differs from the last run. Pages (st.navigation, grouped): Load flow (Dashboard, Problem input, Network diagram, Solver check), Worked solution (Ybus matrix, Iterations, Worked answer), Studies (Contingency N-1, PV analysis, Fault levels, Unsymmetrical faults, Economic dispatch), Calculators (Symmetrical components, Line parameters), Report (Study report, with the single "Download study report" button). Pages in `STANDALONE` need no solved case.
-- `_study()` is `st.cache_data`-cached on case + settings; the last solved inputs and report sit in a `st.cache_resource` store so a page opened in a new browser tab shows results without a re-run.
-- Optional bus CSV columns `x`, `y` (diagram units, y down; whole numbers = grid column/row) override the one-line layout; presets can carry `gridcore.COORDS`.
-- Validation happens in `gridcore.prep_case` (`_prep` in app.py is a thin wrapper): friendly messages for slack count, lines to missing buses, zero impedance (R = X = 0 on a line in service; since v2.3 X < 0 and X = 0 with R > 0 are accepted), disconnected networks, non-numeric cells. Fix validation bugs in gridcore.py, not in `solver.py`.
-- Everything lives in `st.session_state` under stable keys; table editor keys carry a version counter so preset/upload/column-toggle switches rebuild cleanly.
-- Theme: dark only. Colours live in `theme.css` `:root`; `ui.py` injects it and `figures.py` sets matplotlib/Plotly styles from it; `.streamlit/config.toml` is `base = "dark"` with the same colours. One accent, `--accent` #3B82F6 (active page, primary buttons, selected options, focus); `--hazard` #F2B705 rules the header; red/amber only for violations and STALE. Run `tools/check_contrast.py` after colour changes (AA 4.5:1). Keep app.py free of styling.
+## Theme
+- Dark only. Colours live in `theme.css` `:root` (copied to web/src/tokens.css by tools/sync_tokens.py). One accent, `--accent` #3B82F6; `--hazard` #F2B705 rules the header; red/amber only for violations and STALE. Run `tools/check_contrast.py` after colour changes (AA 4.5:1). The Streamlit app (app.py, ui.py) was retired in v3.6; the web workspace replaced it.
 
 ## Testing
 - `venv/bin/python -m pytest` (tests/): per unit, Q limits (identical results with no binding limit), Ybus terms and symmetry, analytical vs numerical Jacobian, sparse Ybus = dense Ybus and the sparse Jacobian vs central differences, FD ends where NR does, DC balance and islands (`test_engine.py`), DC closed forms (`test_textbook.py`), the MATPOWER reference suite (`test_reference.py`), every trace ends on the solver's answer, GS/NR/FD agree within 1e-4 pu, SLG = 3Vf/(Z1+Z2+Z0+3Zf) and LL/DLG boundary conditions, dispatch, ABCD reciprocity.
 - Textbook worked examples go in `tests/test_textbook.py` with the book's data and its printed precision.
 - After any refactor, run a comparison script that asserts old and new outputs match exactly.
 
-## Models and tooling
-- Coding agent: open-weight model via opencode (user's choice, e.g. DeepSeek).
-- In-app report: local Gemma through LM Studio (OpenAI-compatible API).
-- `opencode.json` is optional and only configures opencode itself. The app does not read it.
+## Tooling
+- Written with AI coding agents (Claude Code), directed and checked by the author; commits carry the
+  agents' attribution. In-app report: a local model through LM Studio (OpenAI-compatible API).
 
 ## Workspace UI (v1.4)
-- `api/server.py` + `api/schema.py`: JSON endpoints over the existing modules (no maths in the API). `gridcore.py` holds the pure `prep_case`, `run_study`, `outage` that both the Streamlit app and the API call.
+- `api/server.py` + `api/schema.py`: JSON endpoints over the existing modules (no maths in the API). `gridcore.py` holds the pure `prep_case`, `run_study`, `outage` that the API calls.
 - `web/src/` (Vite + TypeScript + D3, no framework), 8 files in import order: `ui.ts` (DOM helpers, tables, icons, zip) -> `app.ts` (API, busy bar, router, project state in localStorage, actions) -> `charts.ts` (stackedPlot, phasorDiagram) -> `documents.ts` (document registry, study views, textbook wizard) -> `canvas.ts` (D3 diagram, layout from `/api/layout`) -> `panels.ts` (workflow list, property grid with Edit picker, collapsed message log) -> `shell.ts` (layout, splitters, tabs, toolbar, title/status bar) -> `main.ts` (entry). Lower files never import higher ones (no cycles).
 - Colours come only from `web/src/tokens.css`, a copy of the `:root` block in `theme.css`; edit `theme.css` and run `python tools/sync_tokens.py` (a test fails if they differ).
 - Bar positions are stored as bus columns `x`, `y` in raw diagram units that are never all whole numbers (`figures._xy_columns` reads whole numbers as grid cells). They are not part of the staleness check.
@@ -178,7 +166,7 @@ LM Studio is only needed for the AI report: Developer tab, load Gemma, Start Ser
 - Chrome colours: selection is `--hdr` fill with an `--axis` border; Run is the only accent (`--sel` fill); blue (`--accent`) remains only for the selected element on the diagram.
 - Messages: the log holds the current run only (cleared by Run, a new case, and the Clear button) and is not saved to localStorage.
 
-## v2: engine (plan in docs/design-v2.md)
+## v2: engine (plan in docs/dev/design-v2.md)
 - Golden snapshots: standing OK from the user (2026-10-22) to regenerate them (`GOLDEN_WRITE=1` for `test_golden_api.py` and `test_core.py`) for phase 1 engine changes, after checking every result against the old snapshot within 1e-9; give the largest difference in the commit message.
 - v2.1: `solver.ybus_sparse` builds Ybus as a scipy CSR array from `branch_admittances` (the vectorised `branch_y`, in-service rows only). `build_ybus` (dense, a Python loop) stays for the worked solution, the Ybus page and the Zbus fault study; `test_engine.py` checks that the two agree. `newton_raphson` works on the sparse Ybus: `_jacobian(Y, ang, mag)` fixes the sparse pattern once per solve and refills it on every iteration, and an exactly singular step raises `LinAlgError`, as numpy does. `branch_flows` computes every branch at once. Fast Decoupled is still dense (moving in v2.2); Gauss-Seidel stays dense (teaching only).
 - v2.2: `fast_decoupled` takes the sparse Ybus and factorises B' (`_susceptance` of 1/X) and B'' (-Im Ybus) once with `_lu`; results within 4e-13 of v2.1, same iteration counts. `dc_loadflow` / `dc_model` (DC load flow, see Methods) match PYPOWER's rundcpf to 1e-11 on case9 to case2383wp. `_check` and `_va` hold the solvers' shared input checks and Slack angles.
