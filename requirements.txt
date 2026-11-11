@@ -1,9 +1,6 @@
 numpy
 scipy
 pandas
-matplotlib
-plotly
-streamlit
 requests
 openpyxl
 pytest
