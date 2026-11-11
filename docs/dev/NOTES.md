@@ -1,4 +1,20 @@
-# Notes for the next session (v3.6: roadmap item 8, cables + UPS / reliability, DONE by Opus 5.5; the roadmap list is finished. Next: ask the user; open Opus item: Windows installer)
+# Notes for the next session (v3.6: cleanup in progress, 2026-11-11; roadmap items 1-8 done)
+
+## Cleanup (Opus 5.5, 2026-11-11), on v3.6
+The user asked for a critical review (would this impress F1 / NVIDIA / CERN?) and then a cleanup.
+Review said: AI authorship is plain in the history (fine if owned, fatal if the user cannot explain
+the work); breadth over depth; IEC 60909 / IEEE 519 / cable / failure-rate data unvalidated; repo
+hygiene. The user asked whether the history could be rewritten to hide Claude: declined (it would
+misrepresent authorship to employers); instead the README says plainly how it was written.
+Done: Streamlit app (app.py, ui.py, run.sh, .streamlit, its skills) and legacy/ removed; figures.py
+trimmed to the palette and the layout; matplotlib / plotly / streamlit out of requirements; this file,
+ENGINEERING-PLAN.md and design-v2.md moved to docs/dev/; AGENTS.md intro, Run, Theme and Tooling
+rewritten; README rewritten (pitch, cascade screenshot, study table with honest model notes,
+validation, how it was written, limitations); old Oct-19 screenshots replaced.
+Still open (needs the user): default branch is v1.0 (GitHub Settings > Branches: switch to v3.6);
+tags for the version branches and whether to delete the old branches; a license (MIT suggested);
+a demo GIF; the "How this was written" paragraph should be checked and extended by the user.
+Then the user's plan: build every "left out on purpose" item, one at a time (see the lists below).
 
 ## DONE: roadmap item 8, cables + UPS / backup supply (reliability) (Opus 5.5, 2026-11-10), on v3.6, pushed
 Engines `cables.py` (library of typical XLPE cables -> R, X, B, Rate) and `reliability.py` (every branch
@@ -144,7 +160,7 @@ Vector on Branches. Details: AGENTS.md "Short circuit to IEC 60909".
   rating check (Ib against a breaker kA column), bad short-circuit cells marked in the Data tables.
 - (done) roadmap item 5, induction motor starting (Opus 5.5).
 
-Read first: this file, then AGENTS.md. docs/ENGINEERING-PLAN.md (Claude Doc
+Read first: this file, then AGENTS.md. docs/dev/ENGINEERING-PLAN.md (Claude Doc
 https://claude.ai/artifact/UxvsmupnRdNQt4FooweBhD) is PARTLY OUT OF DATE: the direction changed
 on 2026-11-09 (below). Its benchmarks (section 2), installer spec and rules still hold.
 
